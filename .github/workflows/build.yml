@@ -1,0 +1,84 @@
+# Builds Mastercraft Sync from source on a clean GitHub runner, runs the tests, and (for a version tag only)
+# sends the unsigned exe to SignPath for signing and puts the signed exe on a DRAFT release.
+# Nothing is published automatically: a person publishes the draft release by hand.
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    permissions:
+      contents: write        # only used to create the draft release on a tag
+      actions: read          # SignPath reads the build artifact
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build (C# compiler that ships with Windows, .NET Framework 4)
+        shell: pwsh
+        run: ./build.ps1
+
+      - name: Tests (mock site on 127.0.0.1, temp folders only)
+        shell: pwsh
+        run: ./tests/run-tests.ps1
+
+      - name: SHA-256 of the unsigned build
+        shell: pwsh
+        run: (Get-FileHash out/MastercraftSync-Setup.exe -Algorithm SHA256).Hash
+
+      - name: Upload unsigned exe
+        id: upload-unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: MastercraftSync-unsigned
+          path: out/MastercraftSync-Setup.exe
+          if-no-files-found: error
+
+      # Signing: only for a version tag, and only once SignPath is set up (repository variable SIGNPATH_ORGANIZATION_ID
+      # and secret SIGNPATH_API_TOKEN). Every request still waits for a manual approval in SignPath.
+      - name: Sign with SignPath
+        if: startsWith(github.ref, 'refs/tags/v') && vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: mastercraft-sync
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: initial
+          github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signed
+
+      - name: Check the signature
+        if: startsWith(github.ref, 'refs/tags/v') && vars.SIGNPATH_ORGANIZATION_ID != ''
+        shell: pwsh
+        run: |
+          $sig = Get-AuthenticodeSignature signed/MastercraftSync-Setup.exe
+          $sig | Format-List Status, SignerCertificate
+          if ($sig.Status -ne 'Valid') { throw "Signature is not valid: $($sig.Status)" }
+          (Get-FileHash signed/MastercraftSync-Setup.exe -Algorithm SHA256).Hash
+
+      - name: Draft release with the signed exe
+        if: startsWith(github.ref, 'refs/tags/v') && vars.SIGNPATH_ORGANIZATION_ID != ''
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $h = (Get-FileHash signed/MastercraftSync-Setup.exe -Algorithm SHA256).Hash
+          gh release create "$env:GITHUB_REF_NAME" signed/MastercraftSync-Setup.exe --draft --title "Mastercraft Sync $env:GITHUB_REF_NAME" --notes "SHA-256: $h"
+
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tests for the Linux/macOS script (mock site on 127.0.0.1)
+        run: python3 -I linux/tests/test_sync.py
