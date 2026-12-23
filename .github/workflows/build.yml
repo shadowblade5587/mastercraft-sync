@@ -1,125 +1,133 @@
-# Builds Mastercraft Sync from source on a clean GitHub runner and runs the tests. For a version tag only, the app
-# is signed by SignPath first, the installer is then built around the signed app and signed too, and the signed
-# installer goes on a DRAFT release. Nothing is published automatically: a person publishes the draft by hand.
+# Builds Mastercraft Sync from source on a clean GitHub runner and runs all tests, on every change.
+# Started by hand (Actions > build > Run workflow) with "release" ticked, it also attests the tested files and puts them
+# on a DRAFT release. Nothing is published automatically: a person writes the notes and publishes the draft by hand.
 name: build
 
 on:
   push:
     branches: [main]
-    tags: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      release:
+        description: Put the tested files on a draft release
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   windows:
-    runs-on: windows-latest
-    permissions:
-      contents: write        # only used to create the draft release on a tag
-      actions: read          # SignPath reads the build artifact
+    runs-on: windows-2025
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.build.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      # Else a Windows runner changes the line ends while it copies the files. Here they stay byte for byte as they are.
+      - name: Keep the files as they are
+        run: git config --global core.autocrlf false
 
-      - name: Inno Setup 6 (installer compiler)
-        shell: pwsh
-        run: choco install innosetup -y --no-progress   # Inno Setup 6.3 or newer is needed
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - name: Build the app (C# compiler that ships with Windows, .NET Framework 4)
+      # The exact version the releases are built with. /CURRENTUSER puts it where build.ps1 looks first.
+      - name: Inno Setup 6.7.3 (official release, checked)
         shell: pwsh
-        run: ./build.ps1 -AppOnly
+        run: |
+          $f = Join-Path $env:RUNNER_TEMP 'innosetup.exe'
+          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe' -OutFile $f
+          if ((Get-FileHash $f -Algorithm SHA256).Hash -ne '9C73C3BAE7ED48D44112A0F48E66742C00090BDB5BEF71D9D3C056C66E97B732') { throw 'Inno Setup: wrong SHA-256' }
+          if ((Get-AuthenticodeSignature $f).Status -ne 'Valid') { throw 'Inno Setup: the signature is not valid' }
+          $p = Start-Process $f -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER' -Wait -PassThru
+          if ($p.ExitCode) { throw "Inno Setup: exit code $($p.ExitCode)" }
 
-      - name: Tests (mock site on 127.0.0.1, temp folders only)
-        shell: pwsh
+      - name: Build the app and the installer
+        id: build
+        shell: powershell
+        run: |
+          ./build.ps1 | Format-List
+          "version=$((Get-Item out/MastercraftSync.exe).VersionInfo.ProductVersion)" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: App tests (mock site on 127.0.0.1, temp folders only)
+        shell: powershell
         run: ./tests/run-tests.ps1
 
-      # Signing: only for a version tag, and only once SignPath is set up (repository variable SIGNPATH_ORGANIZATION_ID
-      # and secret SIGNPATH_API_TOKEN). Every request still waits for a manual approval in SignPath.
-      # Order: the app is signed first, then the installer is built around the SIGNED app, then the installer is signed.
-      - name: Upload the unsigned app
-        id: upload-app
-        uses: actions/upload-artifact@v4
-        with:
-          name: MastercraftSync-app-unsigned
-          path: out/MastercraftSync.exe
-          if-no-files-found: error
+      - name: Installer tests (install, update, move, fail, uninstall)
+        shell: powershell
+        run: ./tests/installer-test.ps1
 
-      - name: Sign the app with SignPath
-        if: startsWith(github.ref, 'refs/tags/v') && vars.SIGNPATH_ORGANIZATION_ID != ''
-        uses: signpath/github-action-submit-signing-request@v1
-        with:
-          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
-          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
-          project-slug: mastercraft-sync
-          signing-policy-slug: release-signing
-          artifact-configuration-slug: app
-          github-artifact-id: ${{ steps.upload-app.outputs.artifact-id }}
-          wait-for-completion: true
-          wait-for-completion-timeout-in-seconds: 3600
-          output-artifact-directory: signed-app
-
-      - name: Use the signed app
-        if: startsWith(github.ref, 'refs/tags/v') && vars.SIGNPATH_ORGANIZATION_ID != ''
+      - name: SHA256SUMS.txt
         shell: pwsh
         run: |
-          $sig = Get-AuthenticodeSignature signed-app/MastercraftSync.exe
-          if ($sig.Status -ne 'Valid') { throw "App signature is not valid: $($sig.Status)" }
-          Copy-Item signed-app/MastercraftSync.exe out/MastercraftSync.exe -Force
+          # plain LF line ends, so that sha256sum on Linux can read it too
+          $l = 'MastercraftSync-Setup.exe', 'MastercraftSync.exe' | ForEach-Object { '{0} *{1}' -f (Get-FileHash "out/$_" -Algorithm SHA256).Hash.ToLowerInvariant(), $_ }
+          $l
+          [IO.File]::WriteAllText((Join-Path $PWD 'out/SHA256SUMS.txt'), ($l -join "`n") + "`n")
 
-      - name: Build the installer around the app (Inno Setup 6)
-        shell: pwsh
-        run: ./build.ps1 -SetupOnly
-
-      - name: SHA-256 of the build
-        shell: pwsh
-        run: Get-FileHash out/MastercraftSync.exe, out/MastercraftSync-Setup.exe -Algorithm SHA256 | Format-List Path, Hash
-
-      - name: Upload the unsigned installer
-        id: upload-setup
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: MastercraftSync-Setup-unsigned
-          path: out/MastercraftSync-Setup.exe
+          name: files
+          path: |
+            out/MastercraftSync-Setup.exe
+            out/MastercraftSync.exe
+            out/SHA256SUMS.txt
           if-no-files-found: error
+          overwrite: true
 
-      - name: Sign the installer with SignPath
-        if: startsWith(github.ref, 'refs/tags/v') && vars.SIGNPATH_ORGANIZATION_ID != ''
-        uses: signpath/github-action-submit-signing-request@v1
-        with:
-          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
-          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
-          project-slug: mastercraft-sync
-          signing-policy-slug: release-signing
-          artifact-configuration-slug: setup
-          github-artifact-id: ${{ steps.upload-setup.outputs.artifact-id }}
-          wait-for-completion: true
-          wait-for-completion-timeout-in-seconds: 3600
-          output-artifact-directory: signed
-
-      - name: Check the signatures
-        if: startsWith(github.ref, 'refs/tags/v') && vars.SIGNPATH_ORGANIZATION_ID != ''
+      # An early warning only: a clean result here does not stand in for a player's PC. No file is sent to anybody. It comes after
+      # the upload above: a file that is flagged by mistake can only be reported with its exact bytes, and the next build has others.
+      - name: Microsoft Defender scan
         shell: pwsh
         run: |
-          foreach ($f in 'signed/MastercraftSync-Setup.exe', 'out/MastercraftSync.exe') {
-            $sig = Get-AuthenticodeSignature $f
-            $sig | Format-List Path, Status, SignerCertificate
-            if ($sig.Status -ne 'Valid') { throw "Signature of $f is not valid: $($sig.Status)" }
+          $mp = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe"
+          try { Set-MpPreference -MAPSReporting Advanced -SubmitSamplesConsent NeverSend -PUAProtection Enabled } catch { "::warning::$_" }
+          & $mp -SignatureUpdate
+          foreach ($f in 'out\MastercraftSync.exe', 'out\MastercraftSync-Setup.exe') {
+            $said = & $mp -Scan -ScanType 3 -File (Resolve-Path $f).Path -DisableRemediation | Out-String
+            $said
+            if ($said -match 'Failed with hr') { "::warning::Microsoft Defender did not run, $f was not scanned" }
+            elseif ($LASTEXITCODE) { throw "Microsoft Defender: $f (exit code $LASTEXITCODE)" }
           }
-          (Get-FileHash signed/MastercraftSync-Setup.exe -Algorithm SHA256).Hash
-
-      - name: Draft release with the signed installer
-        if: startsWith(github.ref, 'refs/tags/v') && vars.SIGNPATH_ORGANIZATION_ID != ''
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $h = (Get-FileHash signed/MastercraftSync-Setup.exe -Algorithm SHA256).Hash
-          gh release create "$env:GITHUB_REF_NAME" signed/MastercraftSync-Setup.exe --draft --title "Mastercraft Sync $env:GITHUB_REF_NAME" --notes "SHA-256: $h"
+          exit 0
 
   python:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Tests for the Linux/macOS script (mock site on 127.0.0.1)
         run: python3 -I linux/tests/test_sync.py
+
+  # Only this job may write, only when it was asked for by hand, and it runs no code of the repository.
+  release:
+    if: github.event_name == 'workflow_dispatch' && inputs.release && github.ref == 'refs/heads/main'
+    needs: [windows, python]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write       # the draft release
+      id-token: write       # the attestation
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: files
+          path: files
+      - name: The files are the ones that were tested
+        working-directory: files
+        run: sha256sum --check --strict SHA256SUMS.txt
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: 'files/*.exe'
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ needs.windows.outputs.version }}
+        run: >
+          gh release create "$TAG" files/MastercraftSync-Setup.exe files/SHA256SUMS.txt
+          --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft
+          --title "Mastercraft Sync $TAG" --notes "Write the notes here, then publish by hand."
