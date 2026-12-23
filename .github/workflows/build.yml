@@ -1,6 +1,6 @@
-# Builds Mastercraft Sync from source on a clean GitHub runner, runs the tests, and (for a version tag only)
-# sends the unsigned exe to SignPath for signing and puts the signed exe on a DRAFT release.
-# Nothing is published automatically: a person publishes the draft release by hand.
+# Builds Mastercraft Sync from source on a clean GitHub runner and runs the tests. For a version tag only, the app
+# is signed by SignPath first, the installer is then built around the signed app and signed too, and the signed
+# installer goes on a DRAFT release. Nothing is published automatically: a person publishes the draft by hand.
 name: build
 
 on:
@@ -22,29 +22,30 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build (C# compiler that ships with Windows, .NET Framework 4)
+      - name: Inno Setup 6 (installer compiler)
         shell: pwsh
-        run: ./build.ps1
+        run: choco install innosetup -y --no-progress   # Inno Setup 6.3 or newer is needed
+
+      - name: Build the app (C# compiler that ships with Windows, .NET Framework 4)
+        shell: pwsh
+        run: ./build.ps1 -AppOnly
 
       - name: Tests (mock site on 127.0.0.1, temp folders only)
         shell: pwsh
         run: ./tests/run-tests.ps1
 
-      - name: SHA-256 of the unsigned build
-        shell: pwsh
-        run: (Get-FileHash out/MastercraftSync-Setup.exe -Algorithm SHA256).Hash
-
-      - name: Upload unsigned exe
-        id: upload-unsigned
-        uses: actions/upload-artifact@v4
-        with:
-          name: MastercraftSync-unsigned
-          path: out/MastercraftSync-Setup.exe
-          if-no-files-found: error
-
       # Signing: only for a version tag, and only once SignPath is set up (repository variable SIGNPATH_ORGANIZATION_ID
       # and secret SIGNPATH_API_TOKEN). Every request still waits for a manual approval in SignPath.
-      - name: Sign with SignPath
+      # Order: the app is signed first, then the installer is built around the SIGNED app, then the installer is signed.
+      - name: Upload the unsigned app
+        id: upload-app
+        uses: actions/upload-artifact@v4
+        with:
+          name: MastercraftSync-app-unsigned
+          path: out/MastercraftSync.exe
+          if-no-files-found: error
+
+      - name: Sign the app with SignPath
         if: startsWith(github.ref, 'refs/tags/v') && vars.SIGNPATH_ORGANIZATION_ID != ''
         uses: signpath/github-action-submit-signing-request@v1
         with:
@@ -52,22 +53,62 @@ jobs:
           organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
           project-slug: mastercraft-sync
           signing-policy-slug: release-signing
-          artifact-configuration-slug: initial
-          github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
+          artifact-configuration-slug: app
+          github-artifact-id: ${{ steps.upload-app.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signed-app
+
+      - name: Use the signed app
+        if: startsWith(github.ref, 'refs/tags/v') && vars.SIGNPATH_ORGANIZATION_ID != ''
+        shell: pwsh
+        run: |
+          $sig = Get-AuthenticodeSignature signed-app/MastercraftSync.exe
+          if ($sig.Status -ne 'Valid') { throw "App signature is not valid: $($sig.Status)" }
+          Copy-Item signed-app/MastercraftSync.exe out/MastercraftSync.exe -Force
+
+      - name: Build the installer around the app (Inno Setup 6)
+        shell: pwsh
+        run: ./build.ps1 -SetupOnly
+
+      - name: SHA-256 of the build
+        shell: pwsh
+        run: Get-FileHash out/MastercraftSync.exe, out/MastercraftSync-Setup.exe -Algorithm SHA256 | Format-List Path, Hash
+
+      - name: Upload the unsigned installer
+        id: upload-setup
+        uses: actions/upload-artifact@v4
+        with:
+          name: MastercraftSync-Setup-unsigned
+          path: out/MastercraftSync-Setup.exe
+          if-no-files-found: error
+
+      - name: Sign the installer with SignPath
+        if: startsWith(github.ref, 'refs/tags/v') && vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: mastercraft-sync
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: setup
+          github-artifact-id: ${{ steps.upload-setup.outputs.artifact-id }}
           wait-for-completion: true
           wait-for-completion-timeout-in-seconds: 3600
           output-artifact-directory: signed
 
-      - name: Check the signature
+      - name: Check the signatures
         if: startsWith(github.ref, 'refs/tags/v') && vars.SIGNPATH_ORGANIZATION_ID != ''
         shell: pwsh
         run: |
-          $sig = Get-AuthenticodeSignature signed/MastercraftSync-Setup.exe
-          $sig | Format-List Status, SignerCertificate
-          if ($sig.Status -ne 'Valid') { throw "Signature is not valid: $($sig.Status)" }
+          foreach ($f in 'signed/MastercraftSync-Setup.exe', 'out/MastercraftSync.exe') {
+            $sig = Get-AuthenticodeSignature $f
+            $sig | Format-List Path, Status, SignerCertificate
+            if ($sig.Status -ne 'Valid') { throw "Signature of $f is not valid: $($sig.Status)" }
+          }
           (Get-FileHash signed/MastercraftSync-Setup.exe -Algorithm SHA256).Hash
 
-      - name: Draft release with the signed exe
+      - name: Draft release with the signed installer
         if: startsWith(github.ref, 'refs/tags/v') && vars.SIGNPATH_ORGANIZATION_ID != ''
         shell: pwsh
         env:
