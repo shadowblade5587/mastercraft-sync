@@ -53,6 +53,9 @@ namespace MastercraftSync
                 try
                 {
                     if (found || p.Id == 0 || p.Id == 4) continue;
+                    // 1.3.4: only the game's own process names are looked at more closely; no other program is opened
+                    string pn = p.ProcessName;
+                    if (!pn.StartsWith("wow", StringComparison.OrdinalIgnoreCase) && !pn.StartsWith("BlizzardError", StringComparison.OrdinalIgnoreCase)) continue;
                     string path = ImagePath(p.Id);
                     if (path != null) { if (path.StartsWith(root, StringComparison.OrdinalIgnoreCase)) found = true; }
                     // the path could not be read (protected process): a WoW-looking name counts as running, to be safe

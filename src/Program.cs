@@ -1,21 +1,21 @@
-// Mastercraft Sync - start, single instance, per-user install and uninstall.
+// Mastercraft Sync - start and single instance.
+// 1.3.4: the app has no install or uninstall code of its own. A normal Inno Setup installer (installer\setup.iss)
+// copies it, adds the Start menu entry and removes it again. The app never copies, moves, starts or deletes itself.
 using System;
-using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
-using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Mastercraft Sync")]
-[assembly: AssemblyDescription("Sends your Mastercraft data to getmastercraft.com after every log out.")]
-[assembly: AssemblyCompany("Mastercraft")]
+[assembly: AssemblyDescription("Mastercraft Sync - uploads the Mastercraft addon file to getmastercraft.com")]
+[assembly: AssemblyCompany("Mastercraft Sync authors")]
 [assembly: AssemblyProduct("Mastercraft Sync")]
 [assembly: AssemblyCopyright("© 2026 Mastercraft Sync authors. GPL-3.0-or-later")]
-[assembly: AssemblyVersion("1.3.3.0")]
-[assembly: AssemblyFileVersion("1.3.3.0")]
-[assembly: AssemblyInformationalVersion("1.3.3")]
+[assembly: AssemblyVersion("1.3.4.0")]
+[assembly: AssemblyFileVersion("1.3.4.0")]
+[assembly: AssemblyInformationalVersion("1.3.4")]
 [assembly: ComVisible(false)]
 
 namespace MastercraftSync
@@ -31,12 +31,19 @@ namespace MastercraftSync
         static int Main(string[] args)
         {
             string a0 = args.Length > 0 ? args[0].ToLowerInvariant() : "";
+            // Used by the uninstaller (installer\setup.iss), before it removes the files itself:
+            // --quit closes a running Sync; --forget unlinks this PC on the site and deletes the app's own settings.
+            if (a0 == "--quit") { StopRunning(); return 0; }
+            if (a0 == "--forget") { Forget(); return 0; }
+#if DEVTOOLS
+            // Developer build only (build.ps1 icon tool / screenshots). Not in the released app.
             if (a0 == "--make-icon" && args.Length > 1) { Theme.WriteIco(args[1]); return 0; }
-            try { SetProcessDPIAware(); } catch { }
+#endif
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             Theme.LoadFonts();
 
+#if DEVTOOLS
             if (a0 == "--shot" && args.Length > 1) // dev: draw the window into a PNG
             {
                 // A copy of the settings in a temp folder and no site at all: a screenshot must never change the real
@@ -46,7 +53,7 @@ namespace MastercraftSync
                 try { File.Copy(Path.Combine(real, "settings.json"), Path.Combine(tmp, "settings.json")); } catch { }
                 Settings.DirOverride = tmp;
                 Api.RestBase = "http://127.0.0.1:9/offline";
-                var f = new MainForm(args.Length > 2 && args[2] == "setup", true);
+                var f = new MainForm(true);
                 f.CreateControl();
                 if (args.Length > 2 && args[2] == "linking") f.DemoLink();
                 if (args.Length > 2 && args[2] == "update") f.DemoUpdate();
@@ -61,21 +68,7 @@ namespace MastercraftSync
                 try { Directory.Delete(tmp, true); } catch { }
                 return 0;
             }
-            if (a0 == "--uninstall") return Installer.Uninstall(args.Length > 1 && args[1] == "--quiet") ? 0 : 1;
-
-            if (a0 == "--install") // silent install (same as pressing Install)
-            {
-                string err = Installer.Install(!(args.Length > 1 && args[1] == "--no-startup"));
-                if (err != null) MessageBox.Show(err, "Mastercraft Sync", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return err == null ? 0 : 1;
-            }
-            Installer.CleanParked(); // 1.3.2: a copy left in temp by an earlier uninstall
-            bool setup = !Installer.IsInstalledCopy && a0 != "--here";
-            if (setup)
-            {
-                Application.Run(new MainForm(true, false));
-                return 0;
-            }
+#endif
 
             bool first;
             using (var m = new Mutex(true, MutexName, out first))
@@ -88,7 +81,7 @@ namespace MastercraftSync
                 using (var show = new EventWaitHandle(false, EventResetMode.AutoReset, ShowEvent))
                 using (var quit = new EventWaitHandle(false, EventResetMode.AutoReset, QuitEvent))
                 {
-                    _form = new MainForm(false, a0 == "--tray");
+                    _form = new MainForm(a0 == "--tray");
                     if (Array.IndexOf(args, "--link") >= 0) _form.AutoAction = "link";       // support/testing: same as pressing the button
                     if (Array.IndexOf(args, "--sync-now") >= 0) _form.AutoAction = "sync";
                     var t = new Thread(delegate ()
@@ -129,135 +122,34 @@ namespace MastercraftSync
             }
         }
 
-        [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
-    }
-
-    static class Installer
-    {
-        // 1.3.2: autostart is a normal shortcut in the user's Startup folder (shell:startup), no registry Run value.
-        // The old Run value from 1.3.1 and older is still read (so an update keeps the choice) and always removed.
-        const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
-        const string UninstKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\MastercraftSync";
-        const string RunName = "Mastercraft Sync";
-
-        public static string Dir { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Programs\Mastercraft Sync"); } }
-        public static string ExePath { get { return Path.Combine(Dir, "MastercraftSync.exe"); } }
-        static string Shortcut { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Mastercraft Sync.lnk"); } }
-        static string StartupLink { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup), "Mastercraft Sync.lnk"); } }
-
-        public static bool IsInstalledCopy
+        // Uninstall: free the PC slot on the site, then delete the app's own settings folder. Nothing else.
+        static void Forget()
         {
-            get { return string.Equals(Path.GetFullPath(Application.ExecutablePath), Path.GetFullPath(ExePath), StringComparison.OrdinalIgnoreCase); }
-        }
-
-        static bool OldRunValue
-        {
-            get { try { using (var k = Registry.CurrentUser.OpenSubKey(RunKey)) return k != null && k.GetValue(RunName) != null; } catch { return false; } }
-        }
-        static void DropOldRunValue()
-        {
-            try { using (var k = Registry.CurrentUser.OpenSubKey(RunKey, true)) if (k != null && k.GetValue(RunName) != null) k.DeleteValue(RunName); } catch { }
-        }
-
-        public static bool Startup { get { return File.Exists(StartupLink) || OldRunValue; } }
-
-        public static void SetStartup(bool on)
-        {
-            DropOldRunValue();
-            if (on) Link.Save(StartupLink, IsInstalledCopy ? ExePath : Application.ExecutablePath, "--tray");
-            else { try { if (File.Exists(StartupLink)) File.Delete(StartupLink); } catch { } }
-        }
-
-        // Copy to %LOCALAPPDATA%\Programs\Mastercraft Sync, add the Start menu entry and the Apps entry, then start it.
-        public static string Install(bool startup)
-        {
-            try
-            {
-                Program.StopRunning();
-                Directory.CreateDirectory(Dir);
-                string me = Application.ExecutablePath;
-                Exception last = null;
-                for (int i = 0; i < 20; i++)
-                {
-                    try { File.Copy(me, ExePath, true); last = null; break; }
-                    catch (IOException e) { last = e; Thread.Sleep(250); }
-                }
-                if (last != null) throw last;
-
-                using (var k = Registry.CurrentUser.CreateSubKey(UninstKey))
-                {
-                    k.SetValue("DisplayName", "Mastercraft Sync");
-                    k.SetValue("DisplayVersion", Api.Version);
-                    k.SetValue("Publisher", "Mastercraft");
-                    k.SetValue("DisplayIcon", ExePath + ",0");
-                    k.SetValue("InstallLocation", Dir);
-                    k.SetValue("UninstallString", "\"" + ExePath + "\" --uninstall");
-                    k.SetValue("QuietUninstallString", "\"" + ExePath + "\" --uninstall --quiet");
-                    k.SetValue("URLInfoAbout", Api.Site + "/how-it-works/");
-                    k.SetValue("HelpLink", Api.UpdatePage);
-                    k.SetValue("NoModify", 1, RegistryValueKind.DWord);
-                    k.SetValue("NoRepair", 1, RegistryValueKind.DWord);
-                    k.SetValue("EstimatedSize", (int)(new FileInfo(ExePath).Length / 1024) + 1, RegistryValueKind.DWord);
-                    k.SetValue("InstallDate", DateTime.Now.ToString("yyyyMMdd"));
-                }
-                Link.Save(Shortcut, ExePath, null);
-                SetStartup(startup);
-                Process.Start(new ProcessStartInfo(ExePath) { UseShellExecute = false, WorkingDirectory = Dir });
-                return null;
-            }
-            catch (Exception e) { return "Could not install: " + e.Message; }
-        }
-
-        public static bool Uninstall(bool quiet)
-        {
-            if (!quiet && MessageBox.Show("Remove Mastercraft Sync from this PC? Your data stays on getmastercraft.com.", "Mastercraft Sync", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK)
-                return false;
-            Program.StopRunning();
             try
             {
                 var s = Settings.Load();
-                if (s.Linked) Api.Unlink(s); // free the PC slot on the site
+                if (s.Linked) Api.Unlink(s, 8000);
             }
             catch { }
-            DropOldRunValue();
-            try { if (File.Exists(StartupLink)) File.Delete(StartupLink); } catch { }
-            try { Registry.CurrentUser.DeleteSubKeyTree(UninstKey, false); } catch { }
-            try { if (File.Exists(Shortcut)) File.Delete(Shortcut); } catch { }
             try { if (Directory.Exists(Settings.Dir)) Directory.Delete(Settings.Dir, true); } catch { }
-            // 1.3.2: no shell, no helper process. Windows lets a running exe be renamed on the same drive, so the
-            // exe steps out of its folder into the user's temp folder (removed on the next Sync start, or by disk
-            // cleanup) and the empty program folder is deleted. If that is not possible the folder simply stays.
-            bool gone = RemoveProgramFolder();
-            if (!quiet) MessageBox.Show(gone ? "Mastercraft Sync is removed." : "Mastercraft Sync is removed. You can delete this folder yourself:\n" + Dir,
-                "Mastercraft Sync", MessageBoxButtons.OK, MessageBoxIcon.Information);
-            return true;
         }
 
-        static bool RemoveProgramFolder()
-        {
-            try
-            {
-                if (!Directory.Exists(Dir)) return true;
-                if (IsInstalledCopy && File.Exists(ExePath))
-                {
-                    string parked = Path.Combine(Path.GetTempPath(), "MastercraftSync-removed-" + DateTime.Now.ToString("yyyyMMddHHmmss") + ".exe");
-                    try { File.Move(ExePath, parked); } catch { }
-                }
-                Directory.Delete(Dir, true);
-                return true;
-            }
-            catch { return false; }
-        }
 
-        // A copy parked in temp by an earlier uninstall is deleted when Sync starts again (it no longer runs).
-        public static void CleanParked()
+    }
+
+    // "Start with Windows": one shortcut in the user's own Startup folder (shell:startup), set only when the player
+    // ticks it (in the installer or in the app's settings). No registry Run value: the installer removes the one
+    // that 1.3.1 and older wrote.
+    static class Autostart
+    {
+        static string StartupLink { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup), "Mastercraft Sync.lnk"); } }
+
+        public static bool On { get { return File.Exists(StartupLink); } }
+
+        public static void Set(bool on)
         {
-            try
-            {
-                foreach (string f in Directory.GetFiles(Path.GetTempPath(), "MastercraftSync-removed-*.exe"))
-                    try { File.Delete(f); } catch { }
-            }
-            catch { }
+            if (on) Link.Save(StartupLink, Application.ExecutablePath, "--tray");
+            else { try { if (File.Exists(StartupLink)) File.Delete(StartupLink); } catch { } }
         }
     }
 

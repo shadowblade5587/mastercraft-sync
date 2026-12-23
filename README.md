@@ -2,7 +2,7 @@
 
 Mastercraft Sync is a small desktop companion for the free [Mastercraft](https://getmastercraft.com) addon for WoW Forever. After you log out of the game it sends your Mastercraft data to your free account on getmastercraft.com, so your ledger on the site is always up to date.
 
-- **Windows:** `MastercraftSync-Setup.exe` (C#, .NET Framework 4, one file). Download it from **Releases**.
+- **Windows:** `MastercraftSync-Setup.exe`, a normal Inno Setup installer (per user, no admin) for the app `MastercraftSync.exe` (C#, .NET Framework 4). Download it from **Releases**.
 - **Linux and macOS:** `linux/mastercraft-sync.py`, a single Python 3 file with nothing to install. It also runs on Windows. See [linux/README.md](linux/README.md).
 
 Free and open source under the **GNU GPL v3.0 or later** (see [LICENSE](LICENSE)). Code signing policy: [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md).
@@ -20,9 +20,14 @@ You can unlink at any time in the app, or on the site. Uninstalling also unlinks
 | Your addon data | `<WoW>\_forever_\WTF\Account\<account>\SavedVariables\Mastercraft.lua` | **read only**, never changed |
 | Craft requests for the game | `<WoW>\_forever_\WTF\Account\<account>\SavedVariables\Mastercraft_Inbox.lua` | written, only while WoW is closed (Windows) |
 | Settings and link key | `%APPDATA%\Mastercraft Sync\` (Linux/macOS: `~/.config/mastercraft-sync/`) | read and written |
-| The program | `%LOCALAPPDATA%\Programs\Mastercraft Sync\` | written by Install |
-| Start menu entry, optional Startup shortcut | your Start menu and `shell:startup` | written by Install, removed by Uninstall |
-| Apps & features entry | `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\MastercraftSync` | written by Install, removed by Uninstall |
+| The program | `%LOCALAPPDATA%\Programs\Mastercraft Sync\` | written by the installer, removed by its uninstaller |
+| Start menu entry, optional Startup shortcut | your Start menu and `shell:startup` | written by the installer (Startup only if ticked, or by the app setting), removed by the uninstaller |
+| Apps & features entry | `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\{7CC8FC7E-B8B6-4324-AFBE-213FFAD1AE77}_is1` | written by the installer, removed by its uninstaller |
+
+**Other things it only looks at (Windows, never changed, never sent):**
+- To find the WoW folder: the registry keys `HKLM\SOFTWARE\Blizzard Entertainment\World of Warcraft` (and its WOW6432Node copy) and `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\World of Warcraft`, then the usual install folders on each drive. You can also pick the folder yourself.
+- To know whether the game is open (the inbox file is written only while it is closed): the names of running programs, and for programs named `Wow*` / `BlizzardError` only, the folder they run from. No other program is opened or read.
+- The PC id sent to the site is a random number made at the first start and kept in the settings. No hardware or Windows id is read.
 
 **Privacy rule:** only the account-level `Mastercraft.lua` is read and sent. Per-character SavedVariables (`WTF\Account\<account>\<server>\<character>\SavedVariables\`) are never scanned or sent. The addon keeps local-only data there.
 
@@ -39,12 +44,12 @@ The app only talks to `https://getmastercraft.com/wp-json/mastercraft/v1/`:
 It sends nothing before you link the PC. There is no telemetry, no ads and no third-party service.
 
 ## Build (Windows)
-You need Windows with the .NET Framework 4.x, which every Windows 10 and 11 has. No other tools, packages or downloads are needed.
+You need Windows with the .NET Framework 4.x (every Windows 10 and 11 has it) and Inno Setup 6 for the installer (free).
 ```powershell
-powershell -ExecutionPolicy Bypass -File build.ps1      # -> out\MastercraftSync-Setup.exe
+powershell -ExecutionPolicy Bypass -File build.ps1      # -> out\MastercraftSync.exe + out\MastercraftSync-Setup.exe
 powershell -ExecutionPolicy Bypass -File tests\run-tests.ps1
 ```
-`build.ps1` uses the C# compiler that ships with Windows (`%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe`). The icon is drawn by the program itself (`--make-icon`). The fonts in `fonts/` are embedded as resources.
+`build.ps1` uses the C# compiler that ships with Windows (`%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe`). The icon is drawn by the program itself (`--make-icon`). The fonts in `fonts/` are installed next to the app as normal files (nothing but the icon is embedded in the exe). The installer is built with [Inno Setup 6](https://jrsoftware.org/isinfo.php) from `installer/setup.iss`. The app has no install, uninstall or self-update code of its own: it never copies, moves, starts or deletes itself. The uninstaller runs it once with `--forget` to unlink the PC and delete its settings. Optional signing: set `MC_SIGN_CMD` (see build.ps1).
 
 The official release builds are made by GitHub Actions from this repository ([.github/workflows/build.yml](.github/workflows/build.yml)).
 

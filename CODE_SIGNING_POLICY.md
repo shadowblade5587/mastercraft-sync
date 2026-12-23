@@ -3,7 +3,7 @@
 Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
 
 ## What is signed
-Only `MastercraftSync-Setup.exe`, built by GitHub Actions from the source code in this repository ([.github/workflows/build.yml](.github/workflows/build.yml)). No binary that was built on a personal computer is ever signed. Each signed release is a GitHub Release of this repository, tagged `vX.Y.Z`.
+Only `MastercraftSync.exe` and `MastercraftSync-Setup.exe`, built by GitHub Actions from the source code in this repository ([.github/workflows/build.yml](.github/workflows/build.yml)). No binary that was built on a personal computer is ever signed. The app is signed first; the installer is then built around the signed app and signed itself. The small uninstaller that Inno Setup writes (`unins000.exe`) is not signed in this setup. Each signed release is a GitHub Release of this repository, tagged `vX.Y.Z`.
 
 ## Team roles
 | Role | Who |

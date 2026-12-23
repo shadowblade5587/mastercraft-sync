@@ -1,0 +1,12 @@
+Mastercraft Sync
+
+The small app that sends your Mastercraft addon data to getmastercraft.com every time you log out of WoW Forever. Free for every player.
+
+- For you only: no admin rights, nothing else on the PC changes.
+- It sends nothing until you link this PC to your account yourself.
+- After that it only reads the account-level Mastercraft.lua file of the addon, uploads it to getmastercraft.com, and (while the game is closed) writes the replies from the site into Mastercraft_Inbox.lua next to it.
+- Remove it any time in Settings > Apps.
+
+Free and open source (GPL-3.0-or-later). Source code: https://github.com/shadowblade5587/mastercraft-sync
+
+We are not responsible for lost data or damage from files changed outside Mastercraft and this app. By installing you accept the terms: https://getmastercraft.com/terms/#sync

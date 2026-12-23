@@ -1,4 +1,4 @@
-// Tests for the 1.1.0 inbox (craft requests from the site into the game). Build + run: tests\run-tests.ps1
+﻿// Tests for the 1.1.0 inbox (craft requests from the site into the game). Build + run: tests\run-tests.ps1
 // Everything happens in a temp folder: a fake _forever_ folder, its own settings folder and a mock site on 127.0.0.1.
 // The player's real settings and WoW folder are never touched.
 using System;
@@ -157,13 +157,13 @@ static class InboxTest
     // ---- 2. "is WoW running": a process started from inside the folder counts, nothing else does
     static void TestProcess(string forever)
     {
-        Console.WriteLine("2. WoW running = an exe inside the _forever_ folder");
+        Console.WriteLine("2. WoW running = the game's exe (Wow*.exe) inside the _forever_ folder");
         Ok(!WowProc.Running(forever), "nothing from the fake folder runs");
-        string exe = Path.Combine(forever, "PingForTest.exe");
+        string exe = Path.Combine(forever, "Wow.exe");
         File.Copy(Path.Combine(Environment.SystemDirectory, "PING.EXE"), exe, true);
         var p = Process.Start(new ProcessStartInfo(exe, "-n 30 127.0.0.1") { CreateNoWindow = true, UseShellExecute = false, RedirectStandardOutput = true });
         Thread.Sleep(500);
-        Ok(WowProc.Running(forever), "a program from inside the folder counts as WoW");
+        Ok(WowProc.Running(forever), "Wow.exe from inside the folder counts as running");
         Ok(!WowProc.Running(Path.Combine(Path.GetDirectoryName(forever), "_other_")), "another folder does not");
         try { p.Kill(); p.WaitForExit(5000); } catch { }
         Thread.Sleep(300);
@@ -292,7 +292,7 @@ static class InboxTest
         Ok(File.ReadAllText(f1, Encoding.UTF8) == w1, "304 + changed file: our cached copy written again");
 
         // WoW running: nothing is written
-        string exe = Path.Combine(forever, "PingForTest.exe");
+        string exe = Path.Combine(forever, "Wow.exe");
         File.Copy(Path.Combine(Environment.SystemDirectory, "PING.EXE"), exe, true);
         var p = Process.Start(new ProcessStartInfo(exe, "-n 30 127.0.0.1") { CreateNoWindow = true, UseShellExecute = false, RedirectStandardOutput = true });
         Thread.Sleep(400);
@@ -334,10 +334,11 @@ static class InboxTest
         mock.Mode = "ok"; inbox.Run("test 11");
         lock (mock.Seen) Ok(mock.Seen.Count == before, "during the back-off the site is not asked");
         s.InboxBackoff = 0;
-
         mock.Mode = "402";
         string failed = null; inbox.Failed += delegate (string code, ApiResult r) { failed = code; };
-        inbox.Run("test 12");
+        // the app's own 5 s timer may be running the same job right now (it saw "WoW closed" above); then this call is
+        // skipped on purpose (one run at a time), so the test tries again shortly
+        for (int tries = 0; tries < 40 && failed == null; tries++) { inbox.Run("test 12"); if (failed == null) Thread.Sleep(250); }
         Ok(failed == "plan_ended", "402: plan_ended reported");
         try { var top = T(new LuaRd(File.ReadAllText(f1, Encoding.UTF8)).Chunk()); Ok(T(top["chars"]).Count == 0, "402: inbox emptied"); } catch (Exception e) { Ok(false, "402 file: " + e.Message); }
         Ok(s.InboxCount == 0, "402: count 0");

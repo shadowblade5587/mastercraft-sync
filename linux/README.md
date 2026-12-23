@@ -13,7 +13,7 @@ Mastercraft Sync sends your Mastercraft data to getmastercraft.com every time yo
 ## Setup
 1. Download the file (on GitHub, use the **Download raw file** button, not "Save link as"):
    ```
-   curl -o mastercraft-sync.py https://raw.githubusercontent.com/shadowblade5587/mastercraft-sync-linux/main/mastercraft-sync.py
+   curl -o mastercraft-sync.py https://raw.githubusercontent.com/shadowblade5587/mastercraft-sync/main/linux/mastercraft-sync.py
    ```
 2. Link this computer:
    ```

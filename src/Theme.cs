@@ -7,7 +7,7 @@ using System.Drawing.Imaging;
 using System.Drawing.Text;
 using System.IO;
 using System.Reflection;
-using System.Runtime.InteropServices;
+
 
 namespace MastercraftSync
 {
@@ -23,25 +23,19 @@ namespace MastercraftSync
 
         static PrivateFontCollection _pfc = new PrivateFontCollection();
         static FontFamily _display, _text, _textBold;
-        static readonly List<IntPtr> _mem = new List<IntPtr>();
 
         public static Color Hex(string h) { return ColorTranslator.FromHtml(h); }
         public static Color A(Color c, double a) { return Color.FromArgb((int)(a * 255), c); }
 
+        // 1.3.4: the fonts are normal files next to the app (installed in <app>\fonts), not embedded in the exe.
+        // Missing files: the app falls back to Segoe UI.
         public static void LoadFonts()
         {
+            string dir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "fonts");
             foreach (string n in new[] { "Cinzel-Bold.ttf", "AlegreyaSans-Regular.ttf", "AlegreyaSans-Bold.ttf" })
             {
-                using (Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream(n))
-                {
-                    if (s == null) continue;
-                    byte[] b = new byte[s.Length];
-                    s.Read(b, 0, b.Length);
-                    IntPtr p = Marshal.AllocCoTaskMem(b.Length);
-                    Marshal.Copy(b, 0, p, b.Length);
-                    _pfc.AddMemoryFont(p, b.Length);
-                    _mem.Add(p);
-                }
+                string f = Path.Combine(dir, n);
+                try { if (File.Exists(f)) _pfc.AddFontFile(f); } catch { }
             }
             foreach (FontFamily f in _pfc.Families)
             {

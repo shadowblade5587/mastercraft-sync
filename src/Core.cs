@@ -65,26 +65,12 @@ namespace MastercraftSync
             return s;
         }
 
-        // The same id for this Windows user on this PC, even after a reinstall, so the site sees the same PC, not a new one.
+        // 1.3.4: a random id for this install, saved in the settings (no hardware or Windows id is read).
         static string StableDevice()
         {
-            string guid = null;
-            try
-            {
-                using (var b = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
-                using (var k = b.OpenSubKey(@"SOFTWARE\Microsoft\Cryptography"))
-                    guid = k == null ? null : k.GetValue("MachineGuid") as string;
-            }
-            catch { }
-            byte[] h;
-            if (string.IsNullOrEmpty(guid))
-            {
-                h = new byte[16];
-                using (var r = RandomNumberGenerator.Create()) r.GetBytes(h);
-                return Hex(h);
-            }
-            using (var sha = SHA256.Create()) h = sha.ComputeHash(Encoding.UTF8.GetBytes("Mastercraft Sync device|" + guid + "|" + Environment.UserName));
-            return Hex(h).Substring(0, 32);
+            byte[] h = new byte[16];
+            using (var r = RandomNumberGenerator.Create()) r.GetBytes(h);
+            return Hex(h);
         }
 
         readonly object _lock = new object();
@@ -157,7 +143,7 @@ namespace MastercraftSync
     public static class Api
     {
         public const string Site = "https://getmastercraft.com";
-        public static string Version = "1.3.3";
+        public static string Version = "1.3.4";
         public static string RestBase = Site + "/wp-json/mastercraft/v1"; // tests point it at a local mock
         public const string UpdatePage = "https://getmastercraft.com/sync/"; // 1.3.1: where a newer version is downloaded (the site gives this page; never /ledger/)
         static string Rest(string p) { return RestBase + p; }
@@ -248,7 +234,14 @@ namespace MastercraftSync
             if (!string.IsNullOrEmpty(etag)) r.Headers["If-None-Match"] = "\"" + etag + "\"";
             return Send(r, null, null);
         }
-        public static ApiResult Unlink(Settings s) { return Send(Make("POST", Rest("/sync/unlink"), s), new byte[0], "application/x-www-form-urlencoded"); }
+        public static ApiResult Unlink(Settings s) { return Unlink(s, 0); }
+        // timeoutMs > 0: a short wait (the uninstaller must not hang when the PC is offline)
+        public static ApiResult Unlink(Settings s, int timeoutMs)
+        {
+            var r = Make("POST", Rest("/sync/unlink"), s);
+            if (timeoutMs > 0) { r.Timeout = timeoutMs; r.ReadWriteTimeout = timeoutMs; }
+            return Send(r, new byte[0], "application/x-www-form-urlencoded");
+        }
 
         public static ApiResult Upload(Settings s, string account, byte[] gz)
         {

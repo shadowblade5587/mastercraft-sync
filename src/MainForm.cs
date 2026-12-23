@@ -16,12 +16,11 @@ namespace MastercraftSync
     public class MainForm : Form
     {
         const float W = 440;
-        enum View { Setup, Unlinked, Linking, Linked }
+        enum View { Unlinked, Linking, Linked }
 
         class Hit { public RectangleF R; public string Id; public Action Do; public bool On = true; public bool Hand = true; }
 
         readonly Settings _s;
-        readonly bool _setup;
         bool _allowShow;
         SyncEngine _engine;
         InboxSync _inbox;
@@ -35,15 +34,13 @@ namespace MastercraftSync
         TextureBrush _grain;
         System.Windows.Forms.Timer _ui;
         string _msg; Color _msgColor;          // one line under the header (errors, notes)
-        bool _setupStartup = Installer.Startup; // 1.3.2: opt-in (off for a new install, kept on an update)
         // linking
         string _req, _secret, _code, _linkUrl; DateTime _linkUntil; Thread _poller; volatile bool _linkStop;
         int _anim;
         public string AutoAction;
 
-        public MainForm(bool setup, bool startHidden)
+        public MainForm(bool startHidden)
         {
-            _setup = setup;
             _allowShow = !startHidden;
             _s = Settings.Load();
             Text = "Mastercraft Sync";
@@ -59,7 +56,7 @@ namespace MastercraftSync
             Icon = AppIcon(32);
             ShowInTaskbar = true;
 
-            if (!_setup)
+            // the app (1.3.4: there is no setup screen any more; the installer is a separate file)
             {
                 if (_s.Wow == null || WowFinder.Normalize(_s.Wow) == null) { _s.Wow = WowFinder.Find(); _s.Save(); }
                 _engine = new SyncEngine(_s);
@@ -108,8 +105,7 @@ namespace MastercraftSync
         void Place()
         {
             var wa = Screen.PrimaryScreen.WorkingArea;
-            if (_setup) Location = new Point(wa.Left + (wa.Width - Width) / 2, wa.Top + (wa.Height - Height) / 2);
-            else Location = new Point(wa.Right - Width - S(16), wa.Bottom - Height - S(16));
+            Location = new Point(wa.Right - Width - S(16), wa.Bottom - Height - S(16));
         }
 
         protected override CreateParams CreateParams
@@ -144,7 +140,7 @@ namespace MastercraftSync
         }
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
-            if (!_setup && e.CloseReason == CloseReason.UserClosing && !_quitting) { e.Cancel = true; HideMe(); return; }
+            if (e.CloseReason == CloseReason.UserClosing && !_quitting) { e.Cancel = true; HideMe(); return; }
             base.OnFormClosing(e);
         }
         bool _quitting;
@@ -159,7 +155,7 @@ namespace MastercraftSync
         }
         protected override void OnKeyDown(KeyEventArgs e)
         {
-            if (e.KeyCode == Keys.Escape) { if (_setup) Close(); else HideMe(); }
+            if (e.KeyCode == Keys.Escape) { HideMe(); }
             base.OnKeyDown(e);
         }
 
@@ -175,12 +171,12 @@ namespace MastercraftSync
             m.Items.Add(open);
             m.Items.Add(new ToolStripMenuItem("Sync now", null, delegate { SyncNow(); }));
             m.Items.Add(new ToolStripSeparator());
-            _miStartup = new ToolStripMenuItem("Start with Windows", null, delegate { Installer.SetStartup(!Installer.Startup); Invalidate(); });
+            _miStartup = new ToolStripMenuItem("Start with Windows", null, delegate { Autostart.Set(!Autostart.On); Invalidate(); });
             m.Items.Add(_miStartup);
             m.Items.Add(new ToolStripMenuItem("Terms of use", null, delegate { OpenUrl(Api.Site + "/terms/#sync"); }));
             m.Items.Add(new ToolStripSeparator());
             m.Items.Add(new ToolStripMenuItem("Quit", null, delegate { Quit(); }));
-            m.Opening += delegate { _miStartup.Checked = Installer.Startup; };
+            m.Opening += delegate { _miStartup.Checked = Autostart.On; };
             _tray.ContextMenuStrip = m;
             _tray.MouseClick += delegate (object o, MouseEventArgs e) { if (e.Button == MouseButtons.Left) { if (Visible) HideMe(); else ShowMe(); } };
             _tray.BalloonTipClicked += delegate { if (_balloonUrl != null) OpenUrl(_balloonUrl); else ShowMe(); };
@@ -347,7 +343,6 @@ namespace MastercraftSync
         {
             get
             {
-                if (_setup) return View.Setup;
                 if (_code != null) return View.Linking;
                 return _s.Linked ? View.Linked : View.Unlinked;
             }
@@ -376,7 +371,6 @@ namespace MastercraftSync
             float y = TitleBar(g);
             switch (Current)
             {
-                case View.Setup: y = PaintSetup(g, y); break;
                 case View.Unlinked: y = PaintUnlinked(g, y); break;
                 case View.Linking: y = PaintLinking(g, y); break;
                 default: y = PaintLinked(g, y); break;
@@ -390,8 +384,8 @@ namespace MastercraftSync
                     var wa = Screen.FromControl(this).WorkingArea;
                     int bottom = Bottom;
                     ClientSize = new Size(S(W), want);
-                    if (!_setup && Top + Height > wa.Bottom - S(8)) Top = Math.Max(wa.Top, wa.Bottom - Height - S(16));
-                    else if (!_setup && bottom > 0 && Visible) Top = Math.Max(wa.Top, bottom - Height);
+                    if (Top + Height > wa.Bottom - S(8)) Top = Math.Max(wa.Top, wa.Bottom - Height - S(16));
+                    else if (bottom > 0 && Visible) Top = Math.Max(wa.Top, bottom - Height);
                     Invalidate();
                 });
         }
@@ -402,7 +396,7 @@ namespace MastercraftSync
             using (var b = Theme.GoldBrush(new RectangleF(66, 18, 260, 24), 90f)) g.DrawString("MASTERCRAFT", Theme.Display(19), b, 64, 15);
             using (var b = new SolidBrush(Theme.InkDim)) g.DrawString("SYNC  ·  FREE TO USE", Theme.Display(10.5f), b, 66, 38);
             var xr = new RectangleF(W - 52, 14, 34, 34);
-            Add(xr, "close", delegate { if (_setup) Close(); else HideMe(); });
+            Add(xr, "close", delegate { HideMe(); });
             using (var pen = new Pen(_hover == "close" ? Theme.GoldHi : Theme.InkSoft, 1.8f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
             {
                 if (_hover == "close") using (var bb = new SolidBrush(Theme.A(Theme.Gold, .1))) using (var p = Theme.Round(xr, 8)) g.FillPath(bb, p);
@@ -481,38 +475,6 @@ namespace MastercraftSync
         }
         void Rule(Graphics g, float y) { using (var pen = new Pen(Theme.A(Theme.Edge, .9f), 1)) g.DrawLine(pen, 24, y, W - 24, y); }
 
-        float PaintSetup(Graphics g, float y)
-        {
-            y += 6;
-            using (var b = new SolidBrush(Theme.GoldHi)) g.DrawString("Install Mastercraft Sync", Theme.Display(21), b, 24, y);
-            y += 38;
-            y = Para(g, "The small app that sends your Mastercraft data to getmastercraft.com every time you log out of WoW Forever. Free for every player.", Theme.Text(15), Theme.InkSoft, 24, y, W - 48) + 14;
-            var r = new RectangleF(24, y, W - 48, 104);
-            Theme.Panel(g, r, 12, true);
-            float ly = y + 14;
-            foreach (string t in new[] { "For you only: no admin rights, nothing else changes.", "Waits by the clock and wakes when the game saves.", "Remove it any time in Settings > Apps." })
-            {
-                Theme.Dot(g, 42, ly + 10, Theme.Gold);
-                using (var b = new SolidBrush(Theme.Ink)) g.DrawString(t, Theme.Text(14), b, 56, ly);
-                ly += 26;
-            }
-            y += 118;
-            y = ToggleRow(g, y, "Start with Windows", _setupStartup, delegate { _setupStartup = !_setupStartup; Invalidate(); }, "sst");
-            y = Para(g, "Free and open source (GPL-3.0). We are not responsible for lost data or damage from files changed outside Mastercraft and this app. By installing you accept the terms:", Theme.Text(12.5f), Theme.InkDim, 26, y + 2, W - 52);
-            LinkText(g, "getmastercraft.com/terms", 26, y, "terms", delegate { OpenUrl(Api.Site + "/terms/#sync"); }, Theme.Gold, false);
-            y += 24;
-            y = Message(g, y + 4);
-            Btn(g, new RectangleF(24, y + 6, W - 48 - 130, 46), "install", "Install", true, DoInstall);
-            Btn(g, new RectangleF(W - 24 - 120, y + 6, 120, 46), "cancel", "Cancel", false, delegate { Close(); });
-            return y + 56;
-        }
-        void DoInstall()
-        {
-            string err = Installer.Install(_setupStartup);
-            if (err != null) { Note(err, Theme.QOrange); return; }
-            Application.Exit();
-        }
-
         float PaintUnlinked(Graphics g, float y)
         {
             y += 4;
@@ -578,7 +540,7 @@ namespace MastercraftSync
             return y + 50;
         }
         public void DemoLink() { _code = "XNR-KE3"; _linkUrl = Api.Site + "/?mc_link=4ad6926e4e1cee623bed3feba50b3b7d"; _linkUntil = DateTime.UtcNow.AddMinutes(9); }
-        public void DemoUpdate() { if (Settings.DirOverride == null) return; _s.SetToken("shot"); _update = "1.3.4"; } // screenshots only, on the temp copy
+        public void DemoUpdate() { if (Settings.DirOverride == null) return; _s.SetToken("shot"); _update = "1.3.5"; } // screenshots only, on the temp copy
         public void DemoLinked() { if (Settings.DirOverride == null) return; _s.SetToken("shot"); _s.Name = "Adventurer"; _update = null; } // screenshots only
         DateTime _copiedUntil;
         void CopyLink()
@@ -695,7 +657,7 @@ namespace MastercraftSync
 
         float Footer(Graphics g, float y, bool linked)
         {
-            y = ToggleRow(g, y, "Start with Windows", Installer.Startup, delegate { Installer.SetStartup(!Installer.Startup); Invalidate(); }, "startup");
+            y = ToggleRow(g, y, "Start with Windows", Autostart.On, delegate { Autostart.Set(!Autostart.On); Invalidate(); }, "startup");
             Rule(g, y + 2);
             y = FolderRow(g, y + 12);
             Rule(g, y + 2);
