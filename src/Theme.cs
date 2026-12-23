@@ -15,7 +15,7 @@ namespace MastercraftSync
     {
         // :root tokens of the site
         public static readonly Color Canvas = Hex("#110B07"), Surface = Hex("#1D140E"), Surface2 = Hex("#2A1D14"), Oak = Hex("#3A2716");
-        public static readonly Color Ink = Hex("#F4E7CE"), InkSoft = Hex("#BCA98B"), InkDim = Hex("#8E7C63");
+        public static readonly Color Ink = Hex("#F4E7CE"), InkSoft = Hex("#BCA98B"), InkDim = Hex("#968469");
         public static readonly Color Gold = Hex("#E9B54C"), GoldHi = Hex("#FFE19A"), GoldLo = Hex("#9A6A1F"), GoldInk = Hex("#1A1006");
         public static readonly Color Ember = Hex("#FF7A2E"), Rune = Hex("#7FE0FF");
         public static readonly Color QOrange = Hex("#FF8040"), QYellow = Hex("#FFD24A"), QGreen = Hex("#40C040");
@@ -217,29 +217,6 @@ namespace MastercraftSync
                 Shield(g, new RectangleF(pad, pad, size - 2 * pad, size - 2 * pad));
             }
             return bmp;
-        }
-
-        // An .ico with PNG frames, for the exe and the tray.
-        public static void WriteIco(string path)
-        {
-            int[] sizes = { 16, 20, 24, 32, 40, 48, 64, 256 };
-            var pngs = new List<byte[]>();
-            foreach (int s in sizes)
-                using (var b = ShieldBitmap(s)) using (var ms = new MemoryStream()) { b.Save(ms, ImageFormat.Png); pngs.Add(ms.ToArray()); }
-            using (var fs = File.Create(path))
-            using (var w = new BinaryWriter(fs))
-            {
-                w.Write((short)0); w.Write((short)1); w.Write((short)sizes.Length);
-                int off = 6 + 16 * sizes.Length;
-                for (int i = 0; i < sizes.Length; i++)
-                {
-                    w.Write((byte)(sizes[i] >= 256 ? 0 : sizes[i])); w.Write((byte)(sizes[i] >= 256 ? 0 : sizes[i]));
-                    w.Write((byte)0); w.Write((byte)0); w.Write((short)1); w.Write((short)32);
-                    w.Write(pngs[i].Length); w.Write(off);
-                    off += pngs[i].Length;
-                }
-                foreach (var p in pngs) w.Write(p);
-            }
         }
 
         // Gold button (.btn) or ghost button (.btn--ghost).

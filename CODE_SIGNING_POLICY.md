@@ -1,30 +1,31 @@
 # Code signing policy
 
-Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+**Releases are not code-signed yet.** When signing starts, this page will name the publisher that Windows shows and the first signed version. Until then, check a download by its SHA-256: see "Check your download" in [README.md](README.md).
 
-## What is signed
-Only `MastercraftSync.exe` and `MastercraftSync-Setup.exe`, built by GitHub Actions from the source code in this repository ([.github/workflows/build.yml](.github/workflows/build.yml)). No binary that was built on a personal computer is ever signed. The app is signed first; the installer is then built around the signed app and signed itself. The small uninstaller that Inno Setup writes (`unins000.exe`) is not signed in this setup. Each signed release is a GitHub Release of this repository, tagged `vX.Y.Z`.
+## How a release is made
+- The files are built with [build.ps1](build.ps1) from the source of their tag in this repository. Versions up to 1.3.4 were built on the maintainer's PC. From 1.3.5 on, the notes of each release say where its files were built.
+- GitHub Actions builds the same source again on every change and runs all tests ([.github/workflows/build.yml](.github/workflows/build.yml)).
+- A released file is never replaced. A fix is a new version.
+- The notes of each release give the SHA-256 of its file.
+
+## What will be signed
+Only `MastercraftSync.exe`, `MastercraftSync-Setup.exe` and the uninstaller that the setup writes (`unins000.exe`), all of a release of this repository. `build.ps1` signs the app first, then builds the setup around the signed app and signs the uninstaller and the setup. Every signature gets a time stamp. The key stays with the certificate authority or on its hardware; it is never in this repository, and `build.ps1` sees neither the key nor a password.
 
 ## Team roles
 | Role | Who |
 |---|---|
-| Authors and committers | [shadowblade5587](https://github.com/shadowblade5587) |
-| Reviewers | [shadowblade5587](https://github.com/shadowblade5587) |
-| Approvers (approve each signing request) | [shadowblade5587](https://github.com/shadowblade5587) |
+| Author, reviewer and the one who approves each release | [shadowblade5587](https://github.com/shadowblade5587) |
 
-Changes from outside contributors are only merged through pull requests reviewed by a committer. Every signing request is approved by hand in SignPath by an approver.
-
-## Security of accounts
-All team members use **multi-factor authentication** on GitHub and on SignPath. The `main` branch is protected, and release tags are made only by committers.
+Changes from outside contributors are only merged through pull requests that the author has reviewed.
 
 ## Privacy policy
-This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.
+This program does not transfer any information to other networked systems unless the user, or the person installing or operating it, asks for it.
 
 In detail:
-- Nothing is sent until you link the PC yourself (in the app, then on getmastercraft.com in your browser).
-- After that, the app only sends your account-level Mastercraft addon file (`Mastercraft.lua`) to getmastercraft.com, and asks the site for craft requests for you. See "Network" in [README.md](README.md).
-- You can stop at any time: **Unlink** in the app or on the site, or uninstall the app.
+- Nothing is sent before you press **Link this PC**. That sends the name of the PC and a random PC id to getmastercraft.com. No game data is sent before you approve the link there in your browser.
+- After that the app sends your account-level Mastercraft addon file (`Mastercraft.lua`) with the name of its WoW account folder to getmastercraft.com, and asks the site for your account name, for the newest version of the app and for craft requests for you. What the file holds is listed under "What the site gets" in [README.md](README.md).
+- You can stop at any time: **Unlink** in the app or on the site, **Quit** the app, or uninstall it.
 - getmastercraft.com's privacy policy: https://getmastercraft.com/privacy/
 
 ## Reporting a problem
-If you think a signed file of this project is malicious or was signed by mistake, write to support@getmastercraft.com or open an issue. You can also report it to SignPath Foundation: https://signpath.org/
+If you think a file of this project is harmful, or an antivirus says so, write to support@getmastercraft.com or open an issue.

@@ -15,7 +15,7 @@ using MastercraftSync;
 static class InboxTest
 {
     static int _pass, _fail;
-    static void Ok(bool c, string what) { if (c) _pass++; else { _fail++; Console.WriteLine("  FAIL: " + what); } }
+    internal static void Ok(bool c, string what) { if (c) _pass++; else { _fail++; Console.WriteLine("  FAIL: " + what); } }
 
     // ---- a tiny Lua reader, enough for what we write: tables, ["key"] = value, strings with Lua 5.1 escapes, integers
     class LuaRd
@@ -152,23 +152,38 @@ static class InboxTest
         Ok(live != null && live.Count == 0 && at == 1794769699, "the live site's empty answer");
         var empty = new LuaRd(InboxLua.Lua(new List<InboxLua.Char>(), 5)).Chunk();
         Ok(T(T(empty)["chars"]).Count == 0, "empty inbox reads back");
+        string whole = InboxLua.Lua(l2, 5);
+        Ok(InboxLua.Whole(whole) && !InboxLua.Whole(null) && !InboxLua.Whole(new string('\0', whole.Length)) && !InboxLua.Whole(whole.Substring(0, whole.Length / 2)), "a damaged copy of ours is seen");
+        Ok(InboxLua.GoodEtag("a1b2c3d4e5f60718") && !InboxLua.GoodEtag("a1b2c3d4e5f60718\n") && !InboxLua.GoodEtag(null), "an etag with a line break is not taken");
     }
+
+    // a stand-in for the game: a small program of our own that only waits (tests\run-tests.ps1 builds it next to this one)
+    static string Stub { get { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "wow-stub.exe"); } }
 
     // ---- 2. "is WoW running": a process started from inside the folder counts, nothing else does
     static void TestProcess(string forever)
     {
-        Console.WriteLine("2. WoW running = the game's exe (Wow*.exe) inside the _forever_ folder");
+        Console.WriteLine("2. WoW running = a program with the name of one of the exe files in the _forever_ folder");
         Ok(!WowProc.Running(forever), "nothing from the fake folder runs");
-        string exe = Path.Combine(forever, "Wow.exe");
-        File.Copy(Path.Combine(Environment.SystemDirectory, "PING.EXE"), exe, true);
-        var p = Process.Start(new ProcessStartInfo(exe, "-n 30 127.0.0.1") { CreateNoWindow = true, UseShellExecute = false, RedirectStandardOutput = true });
+        string exe = Path.Combine(forever, "WowTest.exe"); // not Wow.exe: the real game may be open on this PC
+        File.Copy(Stub, exe, true);
+        var p = Process.Start(new ProcessStartInfo(exe) { UseShellExecute = false });
         Thread.Sleep(500);
-        Ok(WowProc.Running(forever), "Wow.exe from inside the folder counts as running");
-        Ok(!WowProc.Running(Path.Combine(Path.GetDirectoryName(forever), "_other_")), "another folder does not");
+        Ok(WowProc.Running(forever), "an exe of the folder counts as running");
+        string none = Path.Combine(Path.GetDirectoryName(forever), "_other_");
+        Ok(!WowProc.Running(none), "a folder that is not there: nothing runs");
+        Directory.CreateDirectory(none);
+        Ok(!WowProc.Running(none), "a folder without an exe: nothing runs");
         try { p.Kill(); p.WaitForExit(5000); } catch { }
         Thread.Sleep(300);
         Ok(!WowProc.Running(forever), "after it closed: not running");
-        try { File.Delete(exe); } catch { }
+        // a helper program whose name only begins like the game's (it may sit in the tray all day)
+        string up = Path.Combine(none, "WowTestHelper.exe"); File.Copy(exe, up, true);
+        p = Process.Start(new ProcessStartInfo(up) { UseShellExecute = false });
+        Thread.Sleep(300);
+        Ok(!WowProc.Running(forever), "WowTestHelper.exe is not the game");
+        try { p.Kill(); p.WaitForExit(5000); } catch { }
+        try { File.Delete(exe); File.Delete(up); } catch { }
     }
 
     // ---- 3. the mock site
@@ -177,6 +192,7 @@ static class InboxTest
         public readonly int Port; readonly TcpListener _l; volatile bool _stop;
         public volatile string Mode = "ok";    // ok | 429 | 402 | 500 | v2
         public string Body = "{}"; public string Etag = "a1b2c3d4e5f60718";
+        public volatile Action Before;         // done before the next answer
         public readonly List<string> Seen = new List<string>();
         public Mock()
         {
@@ -208,6 +224,7 @@ static class InboxTest
             lock (Seen) Seen.Add(line.Split(' ')[1] + (inm != null ? " INM=" + inm : "") + (tok == "test-token" ? " auth" : " NOAUTH"));
             string path = line.Split(' ')[1];
             string status = "200 OK", body = "{\"ok\":true}", extra = "";
+            var first = Before; Before = null; if (first != null) first();
             if (path.EndsWith("/sync/inbox"))
             {
                 if (Mode == "429") { status = "429 Too Many Requests"; body = "{\"ok\":false,\"code\":\"slow\"}"; extra = "Retry-After: 1200\r\n"; }
@@ -267,10 +284,17 @@ static class InboxTest
         mock.Body = Js(new Dictionary<string, object> { { "ok", true }, { "v", 1 }, { "at", 1763230000 }, { "etag", mock.Etag }, { "chars", new Dictionary<string, object> { { "Player-6950-001EE053", new Dictionary<string, object> { { "name", "Garok" }, { "slug", "garok-eu-8" }, { "reqs", reqs } } } } } });
 
         var engine = new SyncEngine(s);
+        engine.Dispose(); // no uploads by itself here: every step below is asked for (the whole way with the real timers: CoreTest.RunFlow)
         var inbox = new InboxSync(s, engine);
-        inbox.Run("test 1");
         string f1 = Path.Combine(acc1, InboxSync.FileName), f2 = Path.Combine(acc2, InboxSync.FileName);
-        Ok(File.Exists(f1) && File.Exists(f2), "written to both account folders");
+        // nothing in the game reads the requests: they are counted, the game's folder is left alone
+        string mini = Path.Combine(forever, @"Interface\AddOns\Mastercraft_Inbox");
+        inbox.Run("test 0");
+        Ok(s.InboxCount == 1 && s.InboxEtag == mock.Etag && s.InboxAt == 0 && !inbox.GameReads && !inbox.Waiting, "without the small addon: the requests are counted");
+        Ok(!File.Exists(f1) && !File.Exists(f2), "and nothing is written into the game folder");
+        Directory.CreateDirectory(mini);
+        inbox.Run("test 1");
+        Ok(inbox.GameReads && File.Exists(f1) && File.Exists(f2), "the small addon is there now: written to both account folders, although the site has nothing new (304)");
         Ok(!File.Exists(Path.Combine(noMc, InboxSync.FileName)), "not written where there is no Mastercraft.lua");
         Ok(s.InboxCount == 1 && s.InboxEtag == mock.Etag && s.InboxAt > 0, "count, etag, time saved");
         string w1 = File.Exists(f1) ? File.ReadAllText(f1, Encoding.UTF8) : "";
@@ -286,26 +310,71 @@ static class InboxTest
         lock (mock.Seen) Ok(mock.Seen[mock.Seen.Count - 1].Contains("INM=\"" + mock.Etag + "\""), "If-None-Match sent");
         Ok(File.GetLastWriteTimeUtc(f1) == w1t, "304 + same file: not rewritten");
 
+        // the window: opened, or the player is back at it (maybe from the site)
+        var hidden = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var got = typeof(InboxSync).GetField("_got", hidden); var due = typeof(InboxSync).GetField("_after", hidden);
+        object wasDue = due.GetValue(inbox);
+        due.SetValue(inbox, 0L); inbox.Opened(); bool calm = (long)due.GetValue(inbox) == 0;
+        got.SetValue(inbox, Clock.Ms - 61000); inbox.Opened();
+        Ok(calm && (long)due.GetValue(inbox) != 0, "back at the window: an answer older than a minute is asked for again, a newer one is not");
+        due.SetValue(inbox, wasDue);
+
         // WoW rewrote the file on logout (other formatting): 304 puts ours back
         File.WriteAllText(f1, "MastercraftInbox = {[\"v\"]=1}", new UTF8Encoding(false));
         inbox.Run("test 3");
         Ok(File.ReadAllText(f1, Encoding.UTF8) == w1, "304 + changed file: our cached copy written again");
 
+        // a power cut left our copy with nothing but zeros in it: all of it is asked for again
+        File.WriteAllBytes(InboxSync.CachePath, new byte[new FileInfo(InboxSync.CachePath).Length]);
+        inbox.Run("test 3b");
+        lock (mock.Seen) Ok(!mock.Seen[mock.Seen.Count - 1].Contains("INM=") && File.ReadAllText(f1, Encoding.UTF8) == w1, "a damaged copy never gets into the game");
+
         // WoW running: nothing is written
-        string exe = Path.Combine(forever, "Wow.exe");
-        File.Copy(Path.Combine(Environment.SystemDirectory, "PING.EXE"), exe, true);
-        var p = Process.Start(new ProcessStartInfo(exe, "-n 30 127.0.0.1") { CreateNoWindow = true, UseShellExecute = false, RedirectStandardOutput = true });
+        string exe = Path.Combine(forever, "WowTest.exe");
+        File.Copy(Stub, exe, true);
+        var p = Process.Start(new ProcessStartInfo(exe) { UseShellExecute = false });
         Thread.Sleep(400);
-        int before; lock (mock.Seen) before = mock.Seen.Count;
+        int before;
         File.WriteAllText(f2, "-- WoW's own copy", new UTF8Encoding(false));
         inbox.Run("test 4");
         Ok(File.ReadAllText(f2) == "-- WoW's own copy", "WoW running: the file is not touched");
-        lock (mock.Seen) Ok(mock.Seen.Count == before, "WoW running: the site is not even asked");
+        Ok(inbox.Waiting && !inbox.Blocked, "WoW running: the app knows that something waits");
         try { p.Kill(); p.WaitForExit(5000); } catch { }
         Thread.Sleep(300);
         try { File.Delete(exe); } catch { }
         inbox.Run("test 5");
-        Ok(File.ReadAllText(f2, Encoding.UTF8) == w1, "after WoW closed: written");
+        Ok(File.ReadAllText(f2, Encoding.UTF8) == w1 && !inbox.Waiting, "after WoW closed: written");
+
+        // the player removed the small addon
+        Directory.Delete(mini); File.WriteAllText(f2, "old");
+        inbox.Run("test 5a");
+        Ok(File.ReadAllText(f2) == "old" && s.InboxAt == 0 && s.InboxCount == 1 && !inbox.GameReads, "the small addon is gone: the game folder is left alone, the count stays");
+        Directory.CreateDirectory(mini);
+
+        // the folder refuses the file (a folder guard of Windows or an antivirus, or no right to write there): said, and not tried for ever
+        var di = new DirectoryInfo(acc2); var acl = di.GetAccessControl();
+        var no = new System.Security.AccessControl.FileSystemAccessRule(System.Security.Principal.WindowsIdentity.GetCurrent().User, System.Security.AccessControl.FileSystemRights.CreateFiles | System.Security.AccessControl.FileSystemRights.DeleteSubdirectoriesAndFiles, System.Security.AccessControl.AccessControlType.Deny);
+        acl.AddAccessRule(no); di.SetAccessControl(acl);
+        long wasAt = s.InboxAt = 5; File.WriteAllText(f2, "old");
+        inbox.Run("test 5b");
+        Ok(inbox.Blocked && s.InboxAt == wasAt && File.ReadAllText(f2) == "old", "a refused write is not shown as done");
+        inbox.Run("every 15 min");
+        int tries2 = LogCount("could not write"); inbox.Run("every 15 min"); inbox.Run("every 15 min");
+        Ok(tries2 == 2 && LogCount("could not write") == 2, "refused twice: the 15 minute timer leaves it alone (" + tries2 + ", " + LogCount("could not write") + ")");
+        acl.RemoveAccessRule(no); di.SetAccessControl(acl);
+        inbox.Run("Sync now");
+        Ok(!inbox.Blocked && s.InboxAt > wasAt && File.ReadAllText(f2, Encoding.UTF8) == w1, "allowed again: written");
+
+        // a player without requests: no file is made, and the game's own copy of an empty list is left alone
+        string bodyWas = mock.Body, etagWas = mock.Etag;
+        File.Delete(f1); File.WriteAllText(f2, "\nMastercraftInbox = {\n\t[\"chars\"] = {\n\t},\n\t[\"at\"] = 1,\n\t[\"v\"] = 1,\n}\n", new UTF8Encoding(false)); string own = File.ReadAllText(f2);
+        mock.Etag = "e1b2c3d4e5f6071c"; mock.Body = "{\"ok\":true,\"v\":1,\"at\":1763230000,\"etag\":\"e1b2c3d4e5f6071c\",\"chars\":[]}";
+        inbox.Run("test 5c");
+        Ok(s.InboxCount == 0 && !File.Exists(f1) && File.ReadAllText(f2) == own, "no requests: nothing is written into the game folder");
+        File.WriteAllText(f2, w1, new UTF8Encoding(false)); inbox.Run("test 5d");
+        Ok(!File.ReadAllText(f2, Encoding.UTF8).Contains("[\"k\"]"), "the last request is gone: the game's list is emptied");
+        mock.Body = bodyWas; mock.Etag = etagWas; inbox.Run("test 5e");
+        Ok(File.ReadAllText(f1, Encoding.UTF8) == w1 && File.ReadAllText(f2, Encoding.UTF8) == w1, "a request again: written to both");
 
         // new data -> new file
         reqs.Add(Req("1763200009-a1b2c3e0", 1763200009, "Mira", "Mooncloth", 18560, ""));
@@ -336,26 +405,34 @@ static class InboxTest
         s.InboxBackoff = 0;
         mock.Mode = "402";
         string failed = null; inbox.Failed += delegate (string code, ApiResult r) { failed = code; };
-        // the app's own 5 s timer may be running the same job right now (it saw "WoW closed" above); then this call is
-        // skipped on purpose (one run at a time), so the test tries again shortly
-        for (int tries = 0; tries < 40 && failed == null; tries++) { inbox.Run("test 12"); if (failed == null) Thread.Sleep(250); }
+        inbox.Run("test 12");
         Ok(failed == "plan_ended", "402: plan_ended reported");
         try { var top = T(new LuaRd(File.ReadAllText(f1, Encoding.UTF8)).Chunk()); Ok(T(top["chars"]).Count == 0, "402: inbox emptied"); } catch (Exception e) { Ok(false, "402 file: " + e.Message); }
         Ok(s.InboxCount == 0, "402: count 0");
+
+        // this PC is linked to another account while the answer is on its way: it is not taken for the new one's
+        mock.Mode = "ok"; mock.Body = bodyWas; mock.Etag = etagWas; string lastFile = File.ReadAllText(f1, Encoding.UTF8);
+        mock.Before = delegate { s.NewLink("test-token-2"); };
+        inbox.Run("test 13");
+        Ok(s.InboxCount == 0 && s.InboxEtag == null && File.ReadAllText(f1, Encoding.UTF8) == lastFile, "linked again meanwhile: the answer to the older link is dropped");
+        mock.Before = delegate { s.ForgetToken(); }; s.SetToken("test-token"); failed = null; mock.Mode = "402";
+        inbox.Run("test 14");
+        Ok(failed == null, "unlinked meanwhile: nothing is reported");
 
         // the one rule above all: Mastercraft.lua is never written
         Ok(Same(File.ReadAllBytes(mc1), mcBytes1) && Same(File.ReadAllBytes(mc2), mcBytes2), "Mastercraft.lua byte-for-byte the same");
         Ok(File.GetLastWriteTimeUtc(mc1) == mt1, "Mastercraft.lua not even re-saved");
         lock (mock.Seen) { bool allAuth = true; foreach (var x in mock.Seen) if (x.StartsWith("/wp-json/mastercraft/v1/sync/inbox") && !x.EndsWith(" auth")) allAuth = false; Ok(allAuth, "every inbox call carries the token"); }
 
-        inbox.Dispose(); engine.Dispose(); mock.Stop();
+        inbox.Dispose(); mock.Stop();
     }
+
+    static int LogCount(string what) { int n = 0; try { foreach (string l in File.ReadAllLines(Path.Combine(Settings.Dir, "sync.log"))) if (l.Contains(what)) n++; } catch { } return n; }
 
     static bool Same(byte[] a, byte[] b) { if (a.Length != b.Length) return false; for (int i = 0; i < a.Length; i++) if (a[i] != b[i]) return false; return true; }
 
     static int Main(string[] args)
     {
-        if (args.Length == 2 && args[0] == "--wow") { Console.WriteLine("WoW running in " + args[1] + ": " + WowProc.Running(args[1])); return 0; }
         string root = Path.Combine(Path.GetTempPath(), "mcsync-test-" + Guid.NewGuid().ToString("N").Substring(0, 8));
         string forever = Path.Combine(root, @"World of Warcraft\_forever_");
         Settings.DirOverride = Path.Combine(root, "settings");
@@ -364,13 +441,14 @@ static class InboxTest
         File.WriteAllText(Path.Combine(forever, @"WTF\Account\acc2#1\SavedVariables\Mastercraft.lua"), "\nMastercraftDB = {\n\t[\"reqdone\"] = {\n\t\t[\"1763200000-a1b2c3d4\"] = 1763230000,\n\t},\n}\n", new UTF8Encoding(false));
         try
         {
-            TestSerializer();
-
-            TestProcess(forever);
-            TestInboxSync(root, forever);
+            // run-tests.ps1 runs the three parts side by side; without an argument everything runs
+            string part = args.Length == 2 && args[0] == "--part" ? args[1] : null;
+            if (part == null || part == "inbox") { TestSerializer(); TestProcess(forever); TestInboxSync(root, forever); }
+            if (part == null || part == "core") CoreTest.Run(root);
+            if (part == null || part == "flow") CoreTest.RunFlow(root, Stub);
         }
         catch (Exception e) { _fail++; Console.WriteLine("  CRASH: " + e); }
-        finally { try { Directory.Delete(root, true); } catch { } }
+        finally { for (int i = 0; i < 20 && Directory.Exists(root); i++) { try { Directory.Delete(root, true); } catch { Thread.Sleep(100); } } } // a last save may still be on its way
         Console.WriteLine((_fail == 0 ? "ALL PASS" : "FAILED") + "  (" + _pass + " passed, " + _fail + " failed)");
         return _fail == 0 ? 0 : 1;
     }

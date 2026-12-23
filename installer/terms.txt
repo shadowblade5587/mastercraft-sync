@@ -2,11 +2,13 @@ Mastercraft Sync
 
 The small app that sends your Mastercraft addon data to getmastercraft.com every time you log out of WoW Forever. Free for every player.
 
-- For you only: no admin rights, nothing else on the PC changes.
-- It sends nothing until you link this PC to your account yourself.
-- After that it only reads the account-level Mastercraft.lua file of the addon, uploads it to getmastercraft.com, and (while the game is closed) writes the replies from the site into Mastercraft_Inbox.lua next to it.
-- Remove it any time in Settings > Apps.
+- For you only, no admin rights. The setup adds the app folder, a Start menu entry, an entry in Settings > Apps and, only if you tick it, a shortcut in your Startup folder. If you had version 1.3.3 or older, the setup also removes what that version left in the registry and in your temp folder.
+- It sends nothing until you press "Link this PC". Linking sends the name of this PC and a random PC id, so you can tell your PCs apart on the site. No game data is sent before you approve the link on the site.
+- After that it only reads the account-level Mastercraft.lua file of the addon and uploads it to getmastercraft.com, with the name of its WoW account folder. The file holds what the addon saved: your characters, gold, bags, bank, mail, professions and prices, and also what the addon saw in the game, such as the names of other crafters and Trade chat posts with the names of the players. Only if you turned on "Share game facts with Mastercraft" in the addon, the site also uses the game facts in it (recipes, trainers, vendors, prices) for its free public database, without your name.
+- It asks the site for craft requests that other players sent you and shows how many are open. Only if you have the small addon Mastercraft_Inbox, it also writes them into Mastercraft_Inbox.lua next to that file, while the game is closed. To know whether the game is open it then looks at the names of the running programs; they are never stored or sent.
+- The app keeps its settings and a small log in AppData\Roaming\Mastercraft Sync.
+- Remove it any time in Settings > Apps. That also unlinks this PC and deletes the settings.
 
 Free and open source (GPL-3.0-or-later). Source code: https://github.com/shadowblade5587/mastercraft-sync
 
-We are not responsible for lost data or damage from files changed outside Mastercraft and this app. By installing you accept the terms: https://getmastercraft.com/terms/#sync
+We are not responsible for lost data or damage from files changed outside Mastercraft and this app. When you link this PC to an account on getmastercraft.com, the terms of the website apply: https://getmastercraft.com/terms/#sync

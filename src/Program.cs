@@ -4,7 +4,9 @@
 using System;
 using System.IO;
 using System.Reflection;
+using System.Resources;
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -13,10 +15,18 @@ using System.Windows.Forms;
 [assembly: AssemblyCompany("Mastercraft Sync authors")]
 [assembly: AssemblyProduct("Mastercraft Sync")]
 [assembly: AssemblyCopyright("© 2026 Mastercraft Sync authors. GPL-3.0-or-later")]
-[assembly: AssemblyVersion("1.3.4.0")]
-[assembly: AssemblyFileVersion("1.3.4.0")]
-[assembly: AssemblyInformationalVersion("1.3.4")]
+[assembly: AssemblyVersion("1.3.5.0")]
+[assembly: AssemblyFileVersion("1.3.5.0")]
+[assembly: AssemblyInformationalVersion("1.3.5")]
+[assembly: AssemblyMetadata("RepositoryUrl", "https://github.com/shadowblade5587/mastercraft-sync")]
+[assembly: AssemblyMetadata("License", "GPL-3.0-or-later")]
+[assembly: NeutralResourcesLanguage("en")]
 [assembly: ComVisible(false)]
+// The app's own calls load Windows libraries from the Windows folder only, never from the folder of the app.
+[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+// Which .NET Framework the app is written for, like every app built with Visual Studio says. It also makes .NET use the
+// current Windows defaults instead of those of 2010, above all for the TLS version of the connection to the site.
+[assembly: TargetFramework(".NETFramework,Version=v4.8", FrameworkDisplayName = ".NET Framework 4.8")]
 
 namespace MastercraftSync
 {
@@ -31,20 +41,19 @@ namespace MastercraftSync
         static int Main(string[] args)
         {
             string a0 = args.Length > 0 ? args[0].ToLowerInvariant() : "";
-            // Used by the uninstaller (installer\setup.iss), before it removes the files itself:
-            // --quit closes a running Sync; --forget unlinks this PC on the site and deletes the app's own settings.
-            if (a0 == "--quit") { StopRunning(); return 0; }
-            if (a0 == "--forget") { Forget(); return 0; }
-#if DEVTOOLS
-            // Developer build only (build.ps1 icon tool / screenshots). Not in the released app.
-            if (a0 == "--make-icon" && args.Length > 1) { Theme.WriteIco(args[1]); return 0; }
-#endif
+            // Used by the uninstaller (installer\setup.iss), before it removes the files and the settings: unlinks this PC on the site.
+            if (a0 == "--forget") return Forget();
+            // A problem goes to the log (sync.log) instead of the technical error window of .NET, and the app carries on.
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+            int told = 0;
+            Application.ThreadException += delegate (object o, ThreadExceptionEventArgs e) { if (told++ < 20) Settings.Log("Problem: " + e.Exception); };
+            AppDomain.CurrentDomain.UnhandledException += delegate (object o, UnhandledExceptionEventArgs e) { Settings.Log("Problem, the app closes: " + e.ExceptionObject); };
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             Theme.LoadFonts();
 
 #if DEVTOOLS
-            if (a0 == "--shot" && args.Length > 1) // dev: draw the window into a PNG
+            if (a0 == "--shot" && args.Length > 1) // developer build only (screenshots), not in the released app: draws the window into a PNG
             {
                 // A copy of the settings in a temp folder and no site at all: a screenshot must never change the real
                 // settings (a "revoked" answer would clear the real token) nor send anything.
@@ -58,6 +67,8 @@ namespace MastercraftSync
                 if (args.Length > 2 && args[2] == "linking") f.DemoLink();
                 if (args.Length > 2 && args[2] == "update") f.DemoUpdate();
                 if (args.Length > 2 && args[2] == "linked") f.DemoLinked();
+                if (args.Length > 2 && args[2] == "offline") f.DemoOffline();
+                if (args.Length > 2 && args[2] == "full") f.DemoFull();
                 for (int i = 0; i < 4; i++)
                 {
                     using (var b = new System.Drawing.Bitmap(f.Width, f.Height)) f.DrawToBitmap(b, new System.Drawing.Rectangle(0, 0, f.Width, f.Height));
@@ -71,7 +82,14 @@ namespace MastercraftSync
 #endif
 
             bool first;
-            using (var m = new Mutex(true, MutexName, out first))
+            Mutex one;
+            try { one = new Mutex(true, MutexName, out first); }
+            catch (UnauthorizedAccessException) // it runs already, started as administrator: this copy may not even ask it to show itself
+            {
+                MessageBox.Show("Mastercraft Sync is already running as administrator. Close it first (its icon is by the clock), then open it again the normal way.", "Mastercraft Sync", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return 0;
+            }
+            using (var m = one)
             {
                 if (!first)
                 {
@@ -82,8 +100,6 @@ namespace MastercraftSync
                 using (var quit = new EventWaitHandle(false, EventResetMode.AutoReset, QuitEvent))
                 {
                     _form = new MainForm(a0 == "--tray");
-                    if (Array.IndexOf(args, "--link") >= 0) _form.AutoAction = "link";       // support/testing: same as pressing the button
-                    if (Array.IndexOf(args, "--sync-now") >= 0) _form.AutoAction = "sync";
                     var t = new Thread(delegate ()
                     {
                         var hs = new WaitHandle[] { show, quit };
@@ -106,35 +122,20 @@ namespace MastercraftSync
             return 0;
         }
 
-        // Ask a running copy to close (before an update or uninstall) and wait for it.
-        public static void StopRunning()
-        {
-            try { using (var e = EventWaitHandle.OpenExisting(QuitEvent)) e.Set(); } catch { return; }
-            for (int i = 0; i < 50; i++)
-            {
-                try
-                {
-                    bool free;
-                    using (var m = new Mutex(false, MutexName, out free)) { if (m.WaitOne(0)) { m.ReleaseMutex(); return; } }
-                }
-                catch (AbandonedMutexException) { return; }
-                Thread.Sleep(100);
-            }
-        }
-
-        // Uninstall: free the PC slot on the site, then delete the app's own settings folder. Nothing else.
-        static void Forget()
+        // 0: done. 2: the site could not be told, this PC may stay in its list; the uninstaller says so.
+        static int Forget()
         {
             try
             {
                 var s = Settings.Load();
-                if (s.Linked) Api.Unlink(s, 8000);
+                string key = s.GetToken();
+                if (key == null) return 2; // the uninstaller asks only when it sees a key in the settings: Windows cannot open that one any more
+                ApiResult r = Api.Unlink(s.Device, key, 8000);
+                s.ForgetToken(); // also when the site could not be told: this PC sends nothing any more
+                return r.Ok || r.Code == "revoked" ? 0 : 2;
             }
-            catch { }
-            try { if (Directory.Exists(Settings.Dir)) Directory.Delete(Settings.Dir, true); } catch { }
+            catch { return 2; }
         }
-
-
     }
 
     // "Start with Windows": one shortcut in the user's own Startup folder (shell:startup), set only when the player
@@ -146,10 +147,12 @@ namespace MastercraftSync
 
         public static bool On { get { return File.Exists(StartupLink); } }
 
-        public static void Set(bool on)
+        // false: Windows (or another program that guards the Startup folder) did not allow it
+        public static bool Set(bool on)
         {
             if (on) Link.Save(StartupLink, Application.ExecutablePath, "--tray");
             else { try { if (File.Exists(StartupLink)) File.Delete(StartupLink); } catch { } }
+            return On == on;
         }
     }
 

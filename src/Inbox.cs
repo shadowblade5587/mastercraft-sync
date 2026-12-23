@@ -1,7 +1,9 @@
-// Mastercraft Sync - craft requests from the site into the game (1.1.0).
+// Mastercraft Sync - craft requests: how many are open on the site, and into the game when something there reads them.
 // The site's open requests come down as JSON and are written, as Lua, to
 //   WTF\Account\<X>\SavedVariables\Mastercraft_Inbox.lua
 // the SavedVariables file of the small Mastercraft_Inbox addon. Rules:
+// - Without that addon in the AddOns folder nothing is written there, and no running programs are looked at (1.3.5: Mastercraft
+//   comes without it since 2.1.0, so for most players nobody would read the file).
 // - Mastercraft.lua is NEVER written: it is only ever read (and sent) by SyncEngine.
 // - Nothing is written while WoW Forever runs (WoW rewrites its SavedVariables on logout).
 // - Every text from the site goes through a strict check and our own Lua serializer.
@@ -11,58 +13,32 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
-using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 
 namespace MastercraftSync
 {
-    // "WoW is running" = a process whose exe lives inside the _forever_ folder (not a guess by the name Wow.exe).
+    // "The game is open" = a program is running that has the name of one of the exe files in the _forever_ folder
+    // (Wow.exe, BlizzardError.exe). 1.3.5: only names are compared, no other program is opened or looked into. Another
+    // WoW version with the same exe name counts too: the file then simply waits until that one is closed as well.
     public static class WowProc
     {
-        const uint QueryLimited = 0x1000; // PROCESS_QUERY_LIMITED_INFORMATION: no admin needed, works across 32/64 bit
-
-        [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
-        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr h, int flags, StringBuilder name, ref int size);
-        [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
-
-        public static string ImagePath(int pid)
-        {
-            IntPtr h = OpenProcess(QueryLimited, false, pid);
-            if (h == IntPtr.Zero) return null;
-            try
-            {
-                var sb = new StringBuilder(1024);
-                int n = sb.Capacity;
-                return QueryFullProcessImageName(h, 0, sb, ref n) ? sb.ToString(0, n) : null;
-            }
-            finally { CloseHandle(h); }
-        }
-
         public static bool Running(string forever)
         {
             if (string.IsNullOrEmpty(forever)) return false;
-            string root;
-            try { root = Path.GetFullPath(forever).TrimEnd('\\') + "\\"; } catch { return false; }
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            try { foreach (string exe in Directory.GetFiles(forever, "*.exe")) names.Add(Path.GetFileNameWithoutExtension(exe)); }
+            catch (DirectoryNotFoundException) { return false; }
+            catch { return true; } // cannot tell: be careful, do not write
+            if (names.Count == 0) return false;
             Process[] all;
-            try { all = Process.GetProcesses(); } catch { return true; } // cannot tell: be careful, do not write
+            try { all = Process.GetProcesses(); } catch { return true; }
             bool found = false;
             foreach (var p in all)
             {
-                try
-                {
-                    if (found || p.Id == 0 || p.Id == 4) continue;
-                    // 1.3.4: only the game's own process names are looked at more closely; no other program is opened
-                    string pn = p.ProcessName;
-                    if (!pn.StartsWith("wow", StringComparison.OrdinalIgnoreCase) && !pn.StartsWith("BlizzardError", StringComparison.OrdinalIgnoreCase)) continue;
-                    string path = ImagePath(p.Id);
-                    if (path != null) { if (path.StartsWith(root, StringComparison.OrdinalIgnoreCase)) found = true; }
-                    // the path could not be read (protected process): a WoW-looking name counts as running, to be safe
-                    else if (p.ProcessName.StartsWith("wow", StringComparison.OrdinalIgnoreCase)) found = true;
-                }
-                catch { }
-                finally { p.Dispose(); }
+                try { if (!found && names.Contains(p.ProcessName)) found = true; } catch { } // it has just ended
+                p.Dispose();
             }
             return found;
         }
@@ -72,9 +48,9 @@ namespace MastercraftSync
     public static class InboxLua
     {
         public const int MaxChars = 50, MaxReqs = 30, MaxName = 48, MaxRecipe = 80, MaxNote = 140, MaxCharName = 25;
-        static readonly Regex KeyRx = new Regex(@"^[0-9]{9,11}-[0-9a-f]{8}$", RegexOptions.CultureInvariant);
-        static readonly Regex GuidRx = new Regex(@"^Player-[0-9]{1,6}-[0-9A-F]{8}$", RegexOptions.CultureInvariant);
-        static readonly Regex SlugRx = new Regex(@"^[a-z0-9-]{3,80}$", RegexOptions.CultureInvariant);
+        static readonly Regex KeyRx = new Regex(@"^[0-9]{9,11}-[0-9a-f]{8}\z", RegexOptions.CultureInvariant);
+        static readonly Regex GuidRx = new Regex(@"^Player-[0-9]{1,6}-[0-9A-F]{8}\z", RegexOptions.CultureInvariant);
+        static readonly Regex SlugRx = new Regex(@"^[a-z0-9-]{3,80}\z", RegexOptions.CultureInvariant);
 
         public class Req { public string K, N, R, X; public long T, S; }
         public class Char { public string Guid, Name, Slug; public List<Req> Reqs = new List<Req>(); }
@@ -126,7 +102,7 @@ namespace MastercraftSync
         public static string Lua(List<Char> chars, long at)
         {
             var sb = new StringBuilder();
-            sb.Append("\nMastercraftInbox = {\n");
+            sb.Append(Head);
             sb.Append("\t[\"v\"] = 1,\n");
             sb.Append("\t[\"at\"] = ").Append(at.ToString(CultureInfo.InvariantCulture)).Append(",\n");
             sb.Append("\t[\"chars\"] = {\n");
@@ -150,10 +126,14 @@ namespace MastercraftSync
                 sb.Append("\t\t\t},\n");
                 sb.Append("\t\t},\n");
             }
-            sb.Append("\t},\n");
-            sb.Append("}\n");
+            sb.Append(Tail);
             return sb.ToString();
         }
+        const string Head = "\nMastercraftInbox = {\n", Tail = "\t},\n}\n";
+        // Is this a whole file of ours? After a power cut it can have the right size and hold only zeros.
+        public static bool Whole(string lua) { return lua != null && lua.StartsWith(Head, StringComparison.Ordinal) && lua.EndsWith(Tail, StringComparison.Ordinal); }
+        // (\z, not $: that one lets a line break at the end through, and with it no request could be made any more)
+        public static bool GoodEtag(string e) { return e != null && Regex.IsMatch(e, @"^[0-9a-f]{8,64}\z"); }
 
         public static int Count(List<Char> chars) { int n = 0; foreach (var c in chars) n += c.Reqs.Count; return n; }
 
@@ -210,7 +190,9 @@ namespace MastercraftSync
         }
     }
 
-    // Fetches the inbox (with If-None-Match) and writes it to every account folder, only while WoW is closed.
+    // Fetches the inbox (with If-None-Match). With the small addon in the game it is written to every account folder, only while WoW
+    // is closed. 1.3.5: nothing is written for players without requests, and the list of running programs is looked at only right
+    // before a write and while a changed list waits for the game to close (before: every 5 seconds, all day).
     public class InboxSync : IDisposable
     {
         public const string FileName = "Mastercraft_Inbox.lua";
@@ -219,11 +201,16 @@ namespace MastercraftSync
         readonly SyncEngine _engine;
         readonly object _gate = new object();
         System.Threading.Timer _watch, _every;
-        bool _wasRunning;
-        DateTime _after = DateTime.MinValue; // run once the uploads are done (after WoW closed, app start, Sync now)
+        const string Every = "every 15 min";
+        long _after;                         // (Clock.Ms, 0 = no) fetch once the uploads are done: app start, a save of the game, Sync now
+        long _got;                           // (Clock.Ms) the last good answer
+        int _looks, _inWatch, _refused;
         volatile bool _stop;
-        public volatile bool WowRunning;
         public volatile bool Waiting;        // the site has news, the game is open: written when it closes
+        public bool Blocked { get { return _refused > 0; } } // Windows or another program refused the last write into the game's folder
+        public volatile bool GameReads;      // the small addon Mastercraft_Inbox is in the game's AddOns folder (as last seen: the window asks at every repaint)
+        public volatile bool Seen;           // the window is open: the number in it is kept up to date
+        bool Reads() { return GameReads = _s.Wow != null && Directory.Exists(Path.Combine(_s.Wow, @"Interface\AddOns\Mastercraft_Inbox")); }
         public event Action Changed;
         public event Action<string, ApiResult> Failed;
 
@@ -232,51 +219,67 @@ namespace MastercraftSync
         public InboxSync(Settings s, SyncEngine engine)
         {
             _s = s; _engine = engine;
-            _after = DateTime.UtcNow; // app start: once the first uploads are through
-            _watch = new System.Threading.Timer(Watch, null, 3000, 5000);
-            _every = new System.Threading.Timer(delegate { Run("every 15 min"); }, null, EveryMs, EveryMs);
+            Reads();
+            _engine.Idle += AfterUploads;
+            AfterUploads(); // app start: once the first uploads are through
+            _watch = new System.Threading.Timer(delegate { Bg.Safe(Watch); }, null, 3000, 5000);
+            _every = new System.Threading.Timer(delegate { if (Reads() || Seen) Run(Every); }, null, EveryMs, EveryMs); // for the game, and while the window is open
         }
 
-        public void AfterUploads() { lock (_gate) _after = DateTime.UtcNow; }
+        public void AfterUploads() { Interlocked.Exchange(ref _after, Clock.Ms); }
+        // The window was opened, or the player is back at it (maybe from the site, where a request was just answered): an answer older
+        // than a minute is asked for again.
+        public void Opened() { long got = Interlocked.Read(ref _got); if (Interlocked.Read(ref _after) == 0 && (got == 0 || Clock.Ms - got > 60000)) AfterUploads(); }
 
-        void Watch(object o)
+        void Watch()
         {
-            if (_stop) return;
-            bool run = WowProc.Running(_s.Wow);
-            if (run != WowRunning) { WowRunning = run; Raise(); }
-            if (_wasRunning && !run) { Settings.Log("WoW closed"); lock (_gate) _after = DateTime.UtcNow; }
-            _wasRunning = run;
-            DateTime a; lock (_gate) a = _after;
-            if (a == DateTime.MinValue || run) return;
-            // give the watcher time to see the logout write, then wait until every upload is through
-            if ((DateTime.UtcNow - a).TotalMilliseconds < SyncEngine.SettleMs + 3000 || !_engine.Quiet()) return;
-            lock (_gate) _after = DateTime.MinValue;
-            if (_engine.AnyError()) { Settings.Log("Inbox: an upload did not go through, not fetched now (the site may not know the Done ones yet)"); return; }
-            Run("after the uploads");
+            if (Interlocked.Exchange(ref _inWatch, 1) != 0) return; // the last round is still busy
+            try { Look(); } finally { _inWatch = 0; }
+        }
+        void Look()
+        {
+            if (_stop || !_s.Linked || _s.Wow == null) return;
+            long a = Interlocked.Read(ref _after);
+            if (a == 0)
+            {
+                // Is the game closed now? Every 5 seconds around one of its saves (it may be closing), else every 30 seconds.
+                if (!Waiting || (!_engine.Working() && ++_looks % 6 != 0) || (Reads() && WowProc.Running(_s.Wow))) return;
+                if (GameReads) Settings.Log("WoW closed");
+                Waiting = false; Raise(); AfterUploads();
+                return;
+            }
+            // Give the engine time to see the save of the log out, then wait until every upload is through: the site has to know which
+            // requests are done. For what waits for another try a minute at most: one file that the site refuses must not keep all
+            // requests out of the game.
+            long age = Clock.Ms - a;
+            if (age < SyncEngine.SettleMs + 3000 || _engine.Working() || (age < 60000 && !_engine.Quiet())) return;
+            Interlocked.Exchange(ref _after, 0);
+            if (!Run("after the uploads")) Interlocked.CompareExchange(ref _after, a, 0); // one from before the last save is still on its way: once more after it
         }
 
-        public void Run(string why)
+        // false: another fetch is on its way
+        public bool Run(string why)
         {
-            if (_stop || !Monitor.TryEnter(_gate)) return;
+            if (_stop) return true;
+            if (!Monitor.TryEnter(_gate)) return false;
             try { RunLocked(why); }
             catch (Exception e) { Settings.Log("Inbox: " + e.Message); }
             finally { Monitor.Exit(_gate); }
+            return true;
         }
 
         void RunLocked(string why)
         {
             if (!_s.Linked || _s.Wow == null) return;
-            if (_s.PlanEnded && _s.InboxCount == 0 && !Waiting) return; // the plan ended and the game already has an empty inbox
             long now = SyncEngine.DateTimeOffsetNow();
-            if (_s.InboxBackoff > now) return;
+            if (_s.InboxBackoff > now && _s.InboxBackoff - now <= 6 * 3600) return; // further away than we ever wait: the date of the PC was wrong then
             var accounts = WowFinder.Accounts(_s.Wow);
             if (accounts.Count == 0) return;
-            if (WowProc.Running(_s.Wow)) { WowRunning = true; Raise(); return; }
-            if (_s.PlanEnded) { EmptyAll(accounts, now); return; }
-
             string cached = null;
             try { if (File.Exists(CachePath)) cached = File.ReadAllText(CachePath, new UTF8Encoding(false)); } catch { }
+            if (!InboxLua.Whole(cached)) cached = null; // none, or damaged: all of it is asked for again
             ApiResult r = Api.Inbox(_s, cached != null ? _s.InboxEtag : null);
+            if (r.Key == null || r.Key != _s.GetToken()) return; // unlinked meanwhile, or an answer to an older link
             string lua;
             if (r.Status == 304 && cached != null) lua = cached;
             else if (r.Ok)
@@ -287,9 +290,9 @@ namespace MastercraftSync
                 lua = InboxLua.Lua(chars, at > 0 ? at : now);
                 int n = InboxLua.Count(chars);
                 string etag = r.Get("etag") ?? Unquote(r.Header("ETag"));
-                _s.InboxEtag = etag != null && Regex.IsMatch(etag, "^[0-9a-f]{8,64}$") ? etag : null;
+                bool kept = SaveCache(lua); // the etag stands for the copy we keep: no copy, no etag
+                _s.InboxEtag = kept && InboxLua.GoodEtag(etag) ? etag : null;
                 _s.InboxCount = n;
-                SaveCache(lua);
                 Settings.Log("Inbox (" + why + "): " + n + (n == 1 ? " request" : " requests") + " for " + chars.Count + (chars.Count == 1 ? " character" : " characters"));
             }
             else if (r.Code == "plan_ended" || r.Code == "revoked")
@@ -307,7 +310,10 @@ namespace MastercraftSync
                 return;
             }
             else { Settings.Log("Inbox: " + (r.Error ?? (r.Status + " " + r.Code)) + ", kept the old one"); return; }
+            Interlocked.Exchange(ref _got, Clock.Ms);
             _s.InboxBackoff = 0;
+            // The folder refused the file twice in a row: not every 15 minutes again, only after a save, Sync now or a start.
+            if (_refused >= 2 && why == Every) { _s.Save(); Raise(); return; }
             WriteAll(accounts, lua);
         }
 
@@ -321,7 +327,7 @@ namespace MastercraftSync
             Settings.Log("Inbox: the site closed the requests, emptied");
         }
 
-        void SaveCache(string lua)
+        static bool SaveCache(string lua)
         {
             try
             {
@@ -329,16 +335,18 @@ namespace MastercraftSync
                 string tmp = CachePath + ".tmp";
                 File.WriteAllText(tmp, lua, new UTF8Encoding(false));
                 if (File.Exists(CachePath)) File.Replace(tmp, CachePath, null); else File.Move(tmp, CachePath);
+                return true;
             }
-            catch { }
+            catch (Exception e) { Settings.Log("Inbox: could not keep a copy: " + e.Message); return false; }
         }
 
         // The same inbox in every account folder (the requests belong to the site user, not to one WoW account).
         void WriteAll(List<string> accounts, string lua)
         {
+            if (!Reads()) { _refused = 0; Waiting = false; _s.InboxAt = 0; _s.Save(); Raise(); return; } // nobody there would read it
             byte[] data = new UTF8Encoding(false).GetBytes(lua);
-            int wrote = 0, same = 0;
-            Waiting = false;
+            int wrote = 0, same = 0, refused = 0;
+            bool any = HasRequests(lua), open = false;
             foreach (string acc in accounts)
             {
                 string dir = Path.Combine(_s.Wow, @"WTF\Account", acc, "SavedVariables");
@@ -346,8 +354,9 @@ namespace MastercraftSync
                 if (!string.Equals(Path.GetFileName(target), FileName, StringComparison.Ordinal)) continue; // never anything else
                 try
                 {
-                    if (File.Exists(target) && Same(File.ReadAllBytes(target), data)) { same++; continue; }
-                    if (WowProc.Running(_s.Wow)) { Waiting = true; Settings.Log("Inbox: WoW started, the rest waits for it to close"); break; }
+                    // the same already, or no requests and none in the game either: no file is made for nothing
+                    if (File.Exists(target) ? Same(File.ReadAllBytes(target), data) || (!any && !HasRequests(File.ReadAllText(target, Encoding.UTF8))) : !any) { same++; continue; }
+                    if (WowProc.Running(_s.Wow)) { open = true; if (!Waiting) Settings.Log("Inbox: WoW is open, written when it closes"); break; }
                     string tmp = Path.Combine(dir, FileName + ".mcsync-tmp");
                     File.WriteAllBytes(tmp, data);
                     if (File.Exists(target)) File.Replace(tmp, target, null); else File.Move(tmp, target);
@@ -355,16 +364,19 @@ namespace MastercraftSync
                 }
                 catch (Exception e)
                 {
+                    refused++;
                     Settings.Log("Inbox: could not write " + acc + ": " + e.Message);
                     try { File.Delete(Path.Combine(dir, FileName + ".mcsync-tmp")); } catch { }
                 }
             }
-            if (!Waiting) _s.InboxAt = SyncEngine.DateTimeOffsetNow();
+            Waiting = open;
+            if (refused > 0) _refused++; else if (!open) { _refused = 0; _s.InboxAt = SyncEngine.DateTimeOffsetNow(); }
             _s.Save();
             if (wrote > 0) Settings.Log("Inbox written to " + wrote + (wrote == 1 ? " account" : " accounts") + (same > 0 ? " (" + same + " already up to date)" : ""));
             Raise();
         }
 
+        static bool HasRequests(string lua) { return lua.IndexOf("[\"k\"] = ", StringComparison.Ordinal) >= 0; } // written the same way by us and by the game
         static bool Same(byte[] a, byte[] b)
         {
             if (a.Length != b.Length) return false;
