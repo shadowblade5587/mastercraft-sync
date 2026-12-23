@@ -14,7 +14,9 @@ $utf8 = New-Object Text.UTF8Encoding($true)
 $root = Join-Path ([IO.Path]::GetTempPath()) "mcs-setup-test-$Part"
 $name = "MCS Test App $Part"; $exe = "MCSTestApp$Part"; $appId = "0D0D0D0D-1111-4222-8333-00000000000$Part"
 $script:pass = 0; $script:fail = 0
-function Ok([bool]$c, [string]$what) { if ($c) { $script:pass++ } else { $script:fail++; Write-Host "  FAIL: $what" -ForegroundColor Red } }
+# (on GitHub also as a note of the run, which everybody can read; the log needs an account there)
+function Say-Fail([string]$what) { $script:fail++; Write-Host "  $what" -ForegroundColor Red; if ($env:GITHUB_ACTIONS) { Write-Host "::error::$what" } }
+function Ok([bool]$c, [string]$what) { if ($c) { $script:pass++ } else { Say-Fail "FAIL: $what" } }
 
 # ---- a tiny site on 127.0.0.1: answers {"ok":true} and remembers what was asked
 Add-Type -TypeDefinition @'
@@ -192,6 +194,7 @@ try {
         Ok (Gone $startup) '/TASKS="" turns it off'
 
         Write-Host '5. an update from 1.3.1 to 1.3.3: old Run value and old Apps entry'
+        if (-not (Test-Path $run)) { New-Item $run -Force | Out-Null }   # a new Windows user does not have this key yet
         New-ItemProperty $run -Name $name -Value "`"$A\$exe.exe`" --tray" -Force | Out-Null
         New-Item $oldKey -Force | Out-Null
         Ok ((Setup-Run '') -eq 0) 'setup ends with 0'
@@ -289,7 +292,7 @@ try {
         Ok ((Gone $B) -and (Gone $cfg)) 'everything is gone all the same'
     }
 }
-catch { $script:fail++; Write-Host "  CRASH: $_" -ForegroundColor Red }
+catch { Say-Fail "CRASH: $_" }
 finally {
     # leave nothing behind, whatever happened
     Clean-Up
