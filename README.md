@@ -7,7 +7,7 @@ Mastercraft Sync is a small desktop companion for the free [Mastercraft](https:/
 
 Free and open source under the **GNU GPL v3.0 or later** (see [LICENSE](LICENSE)). Releases are not code-signed yet: [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md).
 
-Mastercraft Sync is an open source project by Spyros Sevastelis (Shadowblade).
+Mastercraft Sync is an open source project by Spyridon Sevastelis (Shadowblade).
 
 ## What it does
 1. You link the PC once. The app opens getmastercraft.com in your browser, you sign in, check that the page shows the same seal as the app, and press **Link this PC**. The site returns a link key for this PC only.
