@@ -18,7 +18,7 @@
 import errno, glob, gzip, hashlib, http.client, io, json, os, re, socket, stat, subprocess, sys, time, uuid
 import urllib.request, urllib.error, urllib.parse
 
-VERSION = "1.3.5"                     # always the version of the Windows app (build.ps1 checks it): the site tells "a newer one is out" by it
+VERSION = "1.3.6"                     # always the version of the Windows app (build.ps1 checks it): the site tells "a newer one is out" by it
 SITE = "https://getmastercraft.com"
 API = SITE + "/wp-json/mastercraft/v1"
 UPDATE_PAGE = SITE + "/sync/"

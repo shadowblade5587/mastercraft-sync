@@ -235,7 +235,7 @@ namespace MastercraftSync
     public static class Api
     {
         public const string Site = "https://getmastercraft.com";
-        public static string Version = "1.3.5";
+        public static string Version = "1.3.6";
         public static string RestBase = Site + "/wp-json/mastercraft/v1"; // tests point it at a local mock
         public const string UpdatePage = "https://getmastercraft.com/sync/"; // 1.3.1: where a newer version is downloaded (the site gives this page; never /ledger/)
         static string Rest(string p) { return RestBase + p; }

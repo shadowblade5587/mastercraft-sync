@@ -5,7 +5,7 @@ Mastercraft Sync is a small desktop companion for the free [Mastercraft](https:/
 - **Windows:** `MastercraftSync-Setup.exe`, a normal Inno Setup installer (per user, no admin; you pick the folder, and it lists everything it will do before it starts) for the app `MastercraftSync.exe` (C#, .NET Framework 4). Download it from **Releases**.
 - **Linux and macOS:** `linux/mastercraft-sync.py`, a single Python 3 file with nothing to install. It also runs on Windows. See [linux/README.md](linux/README.md).
 
-Free and open source under the **GNU GPL v3.0 or later** (see [LICENSE](LICENSE)). Releases are not code-signed yet: [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md).
+Free and open source under the **GNU GPL v3.0 or later** (see [LICENSE](LICENSE)). The Windows files are code-signed since version 1.3.6: [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md).
 
 Mastercraft Sync is an open source project by Spyridon Sevastelis (Shadowblade).
 
@@ -25,8 +25,10 @@ Get-FileHash .\MastercraftSync-Setup.exe -Algorithm SHA256
 ```
 If the two values differ, do not start the file.
 
+Since version 1.3.6 the setup, the app and the uninstaller are signed. Right-click the file, **Properties**, **Digital Signatures**: the name there is **Open Source Developer Spyridon Sevastelis**.
+
 ## If Windows or your antivirus stops it
-Programs that are new and not signed are often stopped, harmless ones too, because few people have used the file yet.
+New programs are sometimes stopped, harmless and signed ones too, because few people have used the file yet.
 - Leave your antivirus on, and do not bring back a file that it has removed.
 - Compare the SHA-256 as above.
 - Write to support@getmastercraft.com with the name of the detection and the name and version of your antivirus, so that a wrong detection can be reported to its maker.
@@ -80,7 +82,7 @@ powershell -ExecutionPolicy Bypass -File tests\installer-test.ps1
 
 The app has no install, uninstall or self-update code of its own: it never copies, moves, starts or deletes itself. The uninstaller runs it with `--forget` to unlink the PC, then deletes the files and the settings. Optional signing: set `MC_SIGN_THUMBPRINT` (see build.ps1).
 
-Release files are built with `build.ps1` from the source of their tag; the notes of each release say where. GitHub Actions builds the same source again on every change and runs all tests ([.github/workflows/build.yml](.github/workflows/build.yml)). If you build the app yourself with the same compiler, it differs from the released one only in the build time and two ids that this compiler makes at random. The same app and Inno Setup 6.7.3 give the same setup, byte for byte.
+Release files are built with `build.ps1` from the source of their tag; the notes of each release say where. GitHub Actions builds the same source again on every change and runs all tests ([.github/workflows/build.yml](.github/workflows/build.yml)). If you build the app yourself with the same compiler, it differs from the released one only in the build time, two ids that this compiler makes at random, and the signature. Without signing, the same app and Inno Setup 6.7.3 give the same setup, byte for byte.
 
 ## Tests
 - Windows app: `tests\run-tests.ps1`. It runs against a mock site on 127.0.0.1 in a temp folder and never touches your real settings or the real site.

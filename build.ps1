@@ -31,15 +31,12 @@ if ($prog -notmatch [regex]::Escape("AssemblyVersion(""$ver.0"")") -or $prog -no
 $thumb = $env:MC_SIGN_THUMBPRINT
 if ($thumb) {
     if ($thumb -notmatch '^[0-9A-Fa-f]{40}$') { throw 'MC_SIGN_THUMBPRINT must be the 40 character thumbprint of the certificate' }
-    $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\signtool.exe" -ErrorAction SilentlyContinue |
-        Sort-Object { [version]$_.Directory.Parent.Name } | Select-Object -Last 1 -ExpandProperty FullName
-    if (-not $signtool) { throw 'signtool.exe not found (Windows SDK, "Signing Tools for Desktop Apps")' }
-    # /td must come after /tr, else the time stamp is SHA-1
-    $signArgs = 'sign', '/sha1', $thumb, '/fd', 'sha256', '/tr', 'http://time.certum.pl', '/td', 'sha256', '/d', 'Mastercraft Sync'
+    if (-not (Test-Path "Cert:\CurrentUser\My\$thumb")) { throw 'The certificate is not there. For a certificate in the cloud: log in to its desktop app first' }
+    $signer = Join-Path $PSScriptRoot 'tools\sign-file.ps1'
 }
 function Sign-File($path) {
     if (-not $thumb) { return }
-    & $signtool @signArgs (Resolve-Path $path).Path
+    & powershell -NoProfile -ExecutionPolicy Bypass -File $signer $path
     if ($LASTEXITCODE) { throw "Signing $path failed" }
 }
 
@@ -61,10 +58,7 @@ if (-not $AppOnly) {
     $isArgs = @('/Q', "/DAppVer=$ver")
     # Inno puts a quote where $q is and the file name, already in quotes, where $f is. No real quote may be in this
     # argument: Windows PowerShell passes it on wrongly and ISCC stops.
-    if ($thumb) {
-        $q = $signArgs | ForEach-Object { if ($_ -match '\s') { '$q' + $_ + '$q' } else { $_ } }
-        $isArgs += '/DSIGN', ('/Smcsign=$q' + $signtool + '$q ' + ($q -join ' ') + ' $f')
-    }
+    if ($thumb) { $isArgs += '/DSIGN', ('/Smcsign=powershell.exe -NoProfile -ExecutionPolicy Bypass -File $q' + $signer + '$q $f') }
     & $iscc @isArgs installer\setup.iss
     if ($LASTEXITCODE) { exit 1 }
 }
@@ -72,8 +66,8 @@ if (-not $AppOnly) {
 if ($thumb) {
     foreach ($f in $app, $setup) {
         if (-not (Test-Path $f)) { continue }
-        & $signtool verify /pa /tw $f
-        if ($LASTEXITCODE) { throw "The signature or the time stamp of $f is not valid" }
+        $s = Get-AuthenticodeSignature $f
+        if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Thumbprint -ne $thumb -or -not $s.TimeStamperCertificate) { throw "The signature or the time stamp of $f is not valid: $($s.Status) $($s.StatusMessage)" }
     }
 }
 

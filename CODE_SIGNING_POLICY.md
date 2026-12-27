@@ -1,6 +1,6 @@
 # Code signing policy
 
-**Releases are not code-signed yet.** When signing starts, this page will name the publisher that Windows shows and the first signed version. Until then, check a download by its SHA-256: see "Check your download" in [README.md](README.md).
+**Releases are code-signed since version 1.3.6.** Windows shows the publisher **Open Source Developer Spyridon Sevastelis**. The certificate is an Open Source Code Signing certificate from Certum (Asseco Data Systems S.A.). Versions up to 1.3.5 are not signed: check them by their SHA-256, see "Check your download" in [README.md](README.md).
 
 ## How a release is made
 - The files are built with [build.ps1](build.ps1) from the source of their tag in this repository. Versions up to 1.3.4 were built on the maintainer's PC. From 1.3.5 on, the notes of each release say where its files were built.
@@ -8,7 +8,7 @@
 - A released file is never replaced. A fix is a new version.
 - The notes of each release give the SHA-256 of its file.
 
-## What will be signed
+## What is signed
 Only `MastercraftSync.exe`, `MastercraftSync-Setup.exe` and the uninstaller that the setup writes (`unins000.exe`), all of a release of this repository. `build.ps1` signs the app first, then builds the setup around the signed app and signs the uninstaller and the setup. Every signature gets a time stamp. The key stays with the certificate authority or on its hardware; it is never in this repository, and `build.ps1` sees neither the key nor a password.
 
 ## Team roles
